@@ -30,6 +30,8 @@ async function init(db) {
   await db.prepare('CREATE TABLE IF NOT EXISTS names (id TEXT NOT NULL, name TEXT NOT NULL, last INTEGER, PRIMARY KEY (id, name))').run();
   // 접속 시간 통계: PC별 마지막 신호/이번 접속 시작 시각(seen), PC·날짜별 쓴 시간(초)(use)
   await db.prepare('CREATE TABLE IF NOT EXISTS seen (id TEXT PRIMARY KEY, last INTEGER, since INTEGER)').run();
+  // 캐릭터별 쓴 시간(초): 가장 오래 쓴 이름을 그 PC의 대표 이름으로 보여 줌
+  try { await db.prepare('ALTER TABLE names ADD COLUMN sec INTEGER DEFAULT 0').run(); } catch (e) { /* 이미 있음 */ }
   await db.prepare('CREATE TABLE IF NOT EXISTS use (id TEXT NOT NULL, d INTEGER NOT NULL, sec INTEGER NOT NULL, PRIMARY KEY (id, d))').run();
   ready = true;
 }
@@ -102,6 +104,8 @@ export default {
           const add = Math.max(0, now - sn.last);
           if (add > 0) await env.DB.prepare('INSERT INTO use (id, d, sec) VALUES (?1, ?2, ?3) ON CONFLICT (id, d) DO UPDATE SET sec = sec + ?3').bind(id, Math.floor((now + KST) / 86400), add).run();
           await env.DB.prepare('UPDATE seen SET last = ?2 WHERE id = ?1').bind(id, now).run();
+          // 지금 접속한 캐릭터(게임 창이 여러 개면 각각)에 같은 시간을 더함
+          if (add > 0) for (const nm of (name ? name.split(', ') : [])) await env.DB.prepare('UPDATE names SET sec = COALESCE(sec, 0) + ?3 WHERE id = ?1 AND name = ?2').bind(id, nm, add).run();
         } else {
           await env.DB.prepare('INSERT INTO seen (id, last, since) VALUES (?1, ?2, ?2) ON CONFLICT (id) DO UPDATE SET last = ?2, since = ?2').bind(id, now).run();
         }
@@ -139,9 +143,11 @@ export default {
       const bl = await q("SELECT b.id id, COALESCE((SELECT MAX(COALESCE(p.name, '')) FROM pings p WHERE p.id = b.id), '') name FROM blocks b ORDER BY b.t");
       const bset = new Set(bl.map(b => b.id));
       // PC별로 예전에 쓴 이름(최근 30일, 지금 쓰는 이름 제외, 최근 순 8개까지)
-      const hs = await q('SELECT id, name FROM names WHERE last >= ?1 ORDER BY last DESC', now - HIST_SEC);
+      // 쓴 시간이 많은 이름부터(시간 기록이 없던 예전 이름은 최근 순)
+      const hs = await q('SELECT id, name, COALESCE(sec, 0) sec FROM names WHERE last >= ?1 ORDER BY COALESCE(sec, 0) DESC, last DESC', now - HIST_SEC);
       const hist = {};
-      for (const h of hs) { if (NOT_NAME.test(h.name)) continue; (hist[h.id] = hist[h.id] || []).push(h.name); }
+      const chars = {};   // PC별 캐릭터 목록 [{ n: 이름, s: 쓴 시간(초) }], 시간 많은 순 -> 첫 번째가 대표 이름
+      for (const h of hs) { if (NOT_NAME.test(h.name)) continue; (hist[h.id] = hist[h.id] || []).push(h.name); (chars[h.id] = chars[h.id] || []).push({ n: h.name, s: h.sec }); }
       // 접속 시간 통계
       const seenRows = await q('SELECT id, last, since FROM seen');
       const seen = {}; for (const r of seenRows) seen[r.id] = r;
@@ -155,13 +161,13 @@ export default {
       data.stats = {
         from: useTot.length ? (Math.min(...useTot.map(r => r.d0)) * 86400 - KST) : 0,
         rows: useTot.map(r => ({ id: r.id, on: nameOf[r.id] || [], past: (hist[r.id] || []).filter(x => !(nameOf[r.id] || []).some(y => y.toLowerCase() === x.toLowerCase())).slice(0, 8),
-          total: r.t, today: day[r.id] || 0, days: r.dn, last: (seen[r.id] || {}).last || 0, live: liveSet.has(r.id) })).sort((x, y) => y.total - x.total).slice(0, 300)
+          chars: (chars[r.id] || []).slice(0, 9), total: r.t, today: day[r.id] || 0, days: r.dn, last: (seen[r.id] || {}).last || 0, live: liveSet.has(r.id) })).sort((x, y) => y.total - x.total).slice(0, 300)
       };
       data.users = us.map(u => {
         const cur = String(u.name || '').split(', ').filter(x => x && !NOT_NAME.test(x));
         const low = new Set(cur.map(x => x.toLowerCase()));
         return { id: u.id, name: cur.join(', ') || '(이름 확인 전)', on: cur, past: (hist[u.id] || []).filter(x => !low.has(x.toLowerCase())).slice(0, 8),
-          net: u.net || '', since: (seen[u.id] || {}).since || 0, today: day[u.id] || 0, total: (tot[u.id] || {}).t || 0, apps: String(u.apps || '').split(',').filter(a => a in APPS), ago: now - u.last, blocked: bset.has(u.id) };
+          chars: (chars[u.id] || []).slice(0, 9), net: u.net || '', since: (seen[u.id] || {}).since || 0, today: day[u.id] || 0, total: (tot[u.id] || {}).t || 0, apps: String(u.apps || '').split(',').filter(a => a in APPS), ago: now - u.last, blocked: bset.has(u.id) };
       });
       data.blocked = bl.map(b => ({ id: b.id, name: b.name || '(이름 확인 전)' }));
     }
