@@ -33,6 +33,8 @@ async function init(db) {
   // 캐릭터별 쓴 시간(초): 가장 오래 쓴 이름을 그 PC의 대표 이름으로 보여 줌
   try { await db.prepare('ALTER TABLE names ADD COLUMN sec INTEGER DEFAULT 0').run(); } catch (e) { /* 이미 있음 */ }
   await db.prepare('CREATE TABLE IF NOT EXISTS use (id TEXT NOT NULL, d INTEGER NOT NULL, sec INTEGER NOT NULL, PRIMARY KEY (id, d))').run();
+  // 지운 이름 목록: 예전 버전 프로그램이 짐작한 이름을 계속 다시 보내도 되살아나지 않게 함
+  await db.prepare('CREATE TABLE IF NOT EXISTS delnames (id TEXT NOT NULL, name TEXT NOT NULL, t INTEGER, PRIMARY KEY (id, name))').run();
   ready = true;
 }
 
@@ -75,6 +77,7 @@ export default {
       const id = url.searchParams.get('id') || '', n = (url.searchParams.get('n') || '').trim();
       if (!env.VIEW_KEY || url.searchParams.get('key') !== env.VIEW_KEY || !/^[a-f0-9]{16,40}$/.test(id) || !/^[A-Za-z0-9_\uAC00-\uD7A3]{1,24}$/.test(n)) return new Response('no', { status: 403 });
       await env.DB.prepare('DELETE FROM names WHERE id = ?1 AND LOWER(name) = LOWER(?2)').bind(id, n).run();
+      await env.DB.prepare('INSERT OR REPLACE INTO delnames (id, name, t) VALUES (?1, ?2, ?3)').bind(id, n.toLowerCase(), now).run();
       // 지금 이름으로 올라가 있으면 거기서도 뺌(게임 창 여러 개면 'A, B' 꼴)
       const prs = (await env.DB.prepare("SELECT app, COALESCE(name, '') name FROM pings WHERE id = ?1").bind(id).all()).results || [];
       for (const r of prs) {
@@ -100,6 +103,20 @@ export default {
       const clr = (url.searchParams.get('x') === '1' && !name) ? 1 : 0;
       if (!/^[a-f0-9]{16,40}$/.test(id) || !(app in APPS) || (ver && !/^\d{8}\.\d{4}$/.test(ver))) {
         return new Response('bad', { status: 400 });
+      }
+      // 지운 이름: '확실한 이름만 보내는' 새 버전(20261128.2100 이상)이 보내면 진짜 캐릭터로 보고 다시 받음. 예전 버전이 보내면 무시
+      if (name) {
+        try {
+          const dn = (await env.DB.prepare('SELECT name FROM delnames WHERE id = ?1').bind(id).all()).results || [];
+          if (dn.length) {
+            const dset = new Set(dn.map(d => d.name)), isNew = ver >= '20261128.2100', keep = [];
+            for (const x of name.split(', ')) {
+              if (!dset.has(x.toLowerCase())) keep.push(x);
+              else if (isNew) { keep.push(x); await env.DB.prepare('DELETE FROM delnames WHERE id = ?1 AND name = ?2').bind(id, x.toLowerCase()).run(); }
+            }
+            name = keep.join(', ');
+          }
+        } catch (e) { /* 목록을 못 읽으면 그대로 진행 */ }
       }
       await env.DB.prepare(
         'INSERT INTO pings (id, app, ver, first, last, name, gv, pv) VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7) ' +
