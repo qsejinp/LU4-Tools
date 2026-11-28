@@ -176,22 +176,54 @@ export default {
       return new Response(JSON.stringify(data), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
     }
 
+    // 비밀키로 열었을 때만: 통계 표(휴대폰에서도 볼 수 있게). 혈원 명단은 GitHub에서 받아 색·순서에 씀
+    let statHtml = '';
+    if (data.stats) {
+      let clan = new Set();
+      try {
+        const cr = await fetch('https://raw.githubusercontent.com/qsejinp/LU4-Tools/main/clan_members.txt', { cf: { cacheTtl: 600 } });
+        if (cr.ok) for (const ln of (await cr.text()).split(/\r?\n/)) { const t = ln.replace(/^﻿/, '').trim(); if (t && !t.startsWith('#')) clan.add(t.toLowerCase().replace(/[il1|]/g, 'l').replace(/0/g, 'o')); }
+      } catch (e) { /* 명단을 못 받으면 모두 같은 색 */ }
+      const isClan = n => clan.has(String(n).toLowerCase().replace(/[il1|]/g, 'l').replace(/0/g, 'o'));
+      const fmt = s => { let m = Math.floor(s / 60); if (m < 1) return '1분 미만'; if (m < 60) return m + '분'; let h = Math.floor(m / 60); m %= 60; if (h < 24) return h + '시간' + (m ? ' ' + m + '분' : ''); const d = Math.floor(h / 24); h %= 24; return d + '일' + (h ? ' ' + h + '시간' : ''); };
+      const kst = t => { const d = new Date((t + KST) * 1000); const z = x => String(x).padStart(2, '0'); return z(d.getUTCMonth() + 1) + '-' + z(d.getUTCDate()) + ' ' + z(d.getUTCHours()) + ':' + z(d.getUTCMinutes()); };
+      const recs = data.stats.rows.map(r => {
+        const cs = (r.chars || []).filter(c => c && c.n);
+        let rep = (r.on || []).join(', '), others = (r.past || []);
+        if (cs.length && cs[0].s > 0) { rep = cs[0].n; others = cs.slice(1).map(c => c.n); }
+        const all = [...(r.on || []), ...(r.past || []), ...cs.map(c => c.n)];
+        const rank = !all.length ? 2 : (!clan.size || all.some(isClan)) ? 0 : 1;
+        return { rep: rep || '(이름 확인 전)', others: others.join(', '), rank, today: r.today, total: r.total, days: r.days, last: r.live ? 9e15 : r.last, live: r.live, lastTxt: r.live ? '지금' : (r.last ? kst(r.last) : '-') };
+      }).sort((a, b) => a.rank - b.rank || b.total - a.total || a.rep.localeCompare(b.rep));
+      const sumT = recs.reduce((x, r) => x + r.total, 0), sumD = recs.reduce((x, r) => x + r.today, 0);
+      const trs = recs.map((r, i) => `<tr class="r${r.rank}" data-v="${i + 1}|${esc(r.rep.toLowerCase())}|${esc(r.others.toLowerCase())}|${r.today}|${r.total}|${r.days}|${r.last}"><td>${i + 1}</td><td class="l">${r.live ? '<span class="on">●</span> ' : ''}${esc(r.rep)}</td><td class="l o">${esc(r.others)}</td><td>${r.today > 0 ? fmt(r.today) : '-'}</td><td>${fmt(r.total)}</td><td>${r.days}일</td><td>${r.lastTxt}</td></tr>`).join('');
+      statHtml = `<h1 style="margin-top:28px">사용 통계</h1>
+<p class="sub">기록 시작 ${data.stats.from ? kst(data.stats.from).slice(0, 5) : '-'} · PC ${recs.length}대 · 오늘 합계 ${fmt(sumD)} · 전체 합계 ${fmt(sumT)}<br>흰색 = 혈원, 주황색 = 비혈원, <span class="on">●</span> = 지금 접속 중 · 칸 제목을 누르면 정렬 (NO = 기본 순서)</p>
+<div class="sc"><table id="st"><thead><tr><th>NO</th><th>대표 아이디</th><th>다른 캐릭터</th><th>오늘</th><th>전체</th><th>접속일</th><th>마지막 접속</th></tr></thead><tbody>${trs}</tbody></table></div>
+<script>(function(){var t=document.getElementById('st'),b=t.tBodies[0],hs=t.tHead.rows[0].cells,cur=0,desc=false,names=[];for(var i=0;i<hs.length;i++)names.push(hs[i].textContent);
+function go(c){if(cur===c)desc=!desc;else{cur=c;desc=c>=3;}var rs=[].slice.call(b.rows);rs.sort(function(x,y){var a=x.getAttribute('data-v').split('|'),d=y.getAttribute('data-v').split('|'),p=a[c],q=d[c],r;if(c===1||c===2)r=p<q?-1:p>q?1:0;else r=parseFloat(p)-parseFloat(q);if(desc)r=-r;return r||(parseFloat(a[0])-parseFloat(d[0]));});rs.forEach(function(r){b.appendChild(r);});for(var i=0;i<hs.length;i++)hs[i].textContent=names[i]+(i===c?(desc?' ▼':' ▲'):'');}
+for(var i=0;i<hs.length;i++)(function(i){hs[i].style.cursor='pointer';hs[i].onclick=function(){go(i);};})(i);hs[0].textContent=names[0]+' ▲';})();</script>`;
+    }
+
     // 보기 좋은 페이지 (1분마다 새로고침)
     const rows = Object.keys(APPS).map(a =>
       `<tr><td>${APPS[a]}</td><td class="big">${data[a].live}</td><td>${data[a].today}</td><td>${data[a].yday}</td><td>${data[a].week}</td><td>${data[a].total}</td></tr>`).join('');
     const vrows = vers.map(v => `<li>${esc(APPS[v.app] || v.app)} ${esc(v.ver || '?')} : ${v.n}명</li>`).join('') || '<li>없음</li>';
     const html = `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="refresh" content="60"><title>LU4 Tools 사용자</title>
-<style>body{font-family:system-ui,'Malgun Gothic',sans-serif;background:#16181d;color:#e8e8e8;max-width:560px;margin:24px auto;padding:0 16px}
+<meta http-equiv="refresh" content="${data.stats ? 300 : 60}"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex"><title>LU4 Tools 사용자</title>
+<style>body{font-family:system-ui,'Malgun Gothic',sans-serif;background:#16181d;color:#e8e8e8;max-width:${data.stats ? 900 : 560}px;margin:24px auto;padding:0 16px}
 h1{font-size:20px}table{width:100%;border-collapse:collapse;margin:12px 0}td,th{padding:10px;border-bottom:1px solid #333;text-align:center}
 th{color:#aaa;font-weight:normal;font-size:13px}td:first-child{text-align:left}.big{font-size:26px;font-weight:bold;color:#6fd36f}
-.sub{color:#999;font-size:13px}ul{color:#bbb;font-size:14px}</style></head><body>
+.sub{color:#999;font-size:13px}ul{color:#bbb;font-size:14px}
+.sc{overflow-x:auto}#st{font-size:13px;min-width:640px}#st td,#st th{padding:7px 6px;white-space:nowrap}#st td.l{text-align:left}#st td.o{white-space:normal;min-width:150px;color:inherit;opacity:.85}
+#st tr.r1 td{color:#f5a546}#st tr.r2 td{color:#888}.on{color:#6fd36f}</style></head><body>
 <h1>LU4 Tools 사용 현황</h1>
 <p>지금 실행 중인 사람: <b style="font-size:22px;color:#6fd36f">${data.livePeople}명</b> <span class="sub">(두 프로그램 합쳐서, 같은 PC는 1명)</span></p>
 <table><tr><th>프로그램</th><th>지금</th><th>오늘</th><th>어제</th><th>이번 주</th><th>전체</th></tr>${rows}</table>
 ${data.game.ver ? `<p class="sub" style="${data.game.updated ? 'color:#ff7a6a;font-weight:bold' : ''}">${data.game.updated ? '게임이 업데이트됨! ' : ''}게임 버전 ${data.game.ver} · 한글패치는 ${data.game.patchFor || '?'}용</p>` : ''}
 <p class="sub">지금 = 최근 10분 안에 신호가 온 PC · 오늘/어제/이번 주(월요일부터) = 한국 시간 기준 · 1분마다 자동 새로고침</p>
 <p class="sub">실행 중인 버전</p><ul>${vrows}</ul>
+${statHtml}
 <p class="sub">made by DoZ</p></body></html>`;
     return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
   }
