@@ -70,6 +70,19 @@ export default {
       else await env.DB.prepare('INSERT OR REPLACE INTO blocks (id, t) VALUES (?1, ?2)').bind(id, now).run();
       return new Response('ok', { headers: { 'cache-control': 'no-store' } });
     }
+    // 잘못 기록된 캐릭터 이름 지우기 (비밀키 필요): /delname?key=…&id=…&n=이름
+    if (url.pathname === '/delname') {
+      const id = url.searchParams.get('id') || '', n = (url.searchParams.get('n') || '').trim();
+      if (!env.VIEW_KEY || url.searchParams.get('key') !== env.VIEW_KEY || !/^[a-f0-9]{16,40}$/.test(id) || !/^[A-Za-z0-9_\uAC00-\uD7A3]{1,24}$/.test(n)) return new Response('no', { status: 403 });
+      await env.DB.prepare('DELETE FROM names WHERE id = ?1 AND LOWER(name) = LOWER(?2)').bind(id, n).run();
+      // 지금 이름으로 올라가 있으면 거기서도 뺌(게임 창 여러 개면 'A, B' 꼴)
+      const prs = (await env.DB.prepare("SELECT app, COALESCE(name, '') name FROM pings WHERE id = ?1").bind(id).all()).results || [];
+      for (const r of prs) {
+        const left = String(r.name).split(', ').filter(x => x && x.toLowerCase() !== n.toLowerCase()).join(', ');
+        if (left !== r.name) await env.DB.prepare('UPDATE pings SET name = ?3 WHERE id = ?1 AND app = ?2').bind(id, r.app, left).run();
+      }
+      return new Response('ok', { headers: { 'cache-control': 'no-store' } });
+    }
     // 프로그램이 보내는 신호
     if (url.pathname === '/ping') {
       const id = url.searchParams.get('id') || '';
