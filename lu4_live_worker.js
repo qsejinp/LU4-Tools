@@ -195,10 +195,12 @@ export default {
         const rank = !all.length ? 2 : (!clan.size || all.some(isClan)) ? 0 : 1;
         return { rep: rep || '(이름 확인 전)', others: others.join(', '), rank, today: r.today, total: r.total, days: r.days, last: r.live ? 9e15 : r.last, live: r.live, lastTxt: r.live ? '지금' : (r.last ? kst(r.last) : '-') };
       }).sort((a, b) => a.rank - b.rank || b.total - a.total || a.rep.localeCompare(b.rep));
+      // 이름마다 색을 따로: 혈원 흰색, 비혈원 주황색(명단을 못 받았으면 모두 흰색), 이름 확인 전은 흐리게
+      const nm = t => String(t || '').split(', ').filter(x => x).map(x => `<span class="${x === '(이름 확인 전)' ? 'nx' : (!clan.size || isClan(x)) ? 'nc' : 'no'}">${esc(x)}</span>`).join('<span class="nx">, </span>');
       const sumT = recs.reduce((x, r) => x + r.total, 0), sumD = recs.reduce((x, r) => x + r.today, 0);
-      const trs = recs.map((r, i) => `<tr class="r${r.rank}" data-v="${i + 1}|${esc(r.rep.toLowerCase())}|${esc(r.others.toLowerCase())}|${r.today}|${r.total}|${r.days}|${r.last}"><td>${i + 1}</td><td class="l">${r.live ? '<span class="on">●</span> ' : ''}${esc(r.rep)}</td><td class="l o">${esc(r.others)}</td><td>${r.today > 0 ? fmt(r.today) : '-'}</td><td>${fmt(r.total)}</td><td>${r.days}일</td><td>${r.lastTxt}</td></tr>`).join('');
+      const trs = recs.map((r, i) => `<tr class="r${r.rank}" data-v="${i + 1}|${esc(r.rep.toLowerCase())}|${esc(r.others.toLowerCase())}|${r.today}|${r.total}|${r.days}|${r.last}"><td>${i + 1}</td><td class="l">${r.live ? '<span class="on">●</span> ' : ''}${nm(r.rep)}</td><td class="l o">${nm(r.others)}</td><td>${r.today > 0 ? fmt(r.today) : '-'}</td><td>${fmt(r.total)}</td><td>${r.days}일</td><td>${r.lastTxt}</td></tr>`).join('');
       statHtml = `<h1 style="margin-top:28px">사용 통계</h1>
-<p class="sub">기록 시작 ${data.stats.from ? kst(data.stats.from).slice(0, 5) : '-'} · PC ${recs.length}대 · 오늘 합계 ${fmt(sumD)} · 전체 합계 ${fmt(sumT)}<br>흰색 = 혈원, 주황색 = 비혈원, <span class="on">●</span> = 지금 접속 중 · 칸 제목을 누르면 정렬 (NO = 기본 순서)</p>
+<p class="sub">기록 시작 ${data.stats.from ? kst(data.stats.from).slice(0, 5) : '-'} · PC ${recs.length}대 · 오늘 합계 ${fmt(sumD)} · 전체 합계 ${fmt(sumT)}<br>이름 색: 흰색 = 혈원, 주황색 = 비혈원 · <span class="on">●</span> = 지금 접속 중 · 칸 제목을 누르면 정렬 (NO = 기본 순서)</p>
 <div class="sc"><table id="st"><thead><tr><th>NO</th><th>대표 아이디</th><th>다른 캐릭터</th><th>오늘</th><th>전체</th><th>접속일</th><th>마지막 접속</th></tr></thead><tbody>${trs}</tbody></table></div>
 <script>(function(){var t=document.getElementById('st'),b=t.tBodies[0],hs=t.tHead.rows[0].cells,cur=0,desc=false,names=[];for(var i=0;i<hs.length;i++)names.push(hs[i].textContent);
 function go(c){if(cur===c)desc=!desc;else{cur=c;desc=c>=3;}var rs=[].slice.call(b.rows);rs.sort(function(x,y){var a=x.getAttribute('data-v').split('|'),d=y.getAttribute('data-v').split('|'),p=a[c],q=d[c],r;if(c===1||c===2)r=p<q?-1:p>q?1:0;else r=parseFloat(p)-parseFloat(q);if(desc)r=-r;return r||(parseFloat(a[0])-parseFloat(d[0]));});rs.forEach(function(r){b.appendChild(r);});for(var i=0;i<hs.length;i++)hs[i].textContent=names[i]+(i===c?(desc?' ▼':' ▲'):'');}
@@ -216,7 +218,7 @@ h1{font-size:20px}table{width:100%;border-collapse:collapse;margin:12px 0}td,th{
 th{color:#aaa;font-weight:normal;font-size:13px}td:first-child{text-align:left}.big{font-size:26px;font-weight:bold;color:#6fd36f}
 .sub{color:#999;font-size:13px}ul{color:#bbb;font-size:14px}
 .sc{overflow-x:auto}#st{font-size:13px;min-width:640px}#st td,#st th{padding:7px 6px;white-space:nowrap}#st td.l{text-align:left}#st td.o{white-space:normal;min-width:150px;color:inherit;opacity:.85}
-#st tr.r1 td{color:#f5a546}#st tr.r2 td{color:#888}.on{color:#6fd36f}</style></head><body>
+#st tr.r2 td{color:#888}.nc{color:#e8e8e8}.no{color:#f5a546}.nx{color:#888}.on{color:#6fd36f}</style></head><body>
 <h1>LU4 Tools 사용 현황</h1>
 <p>지금 실행 중인 사람: <b style="font-size:22px;color:#6fd36f">${data.livePeople}명</b> <span class="sub">(두 프로그램 합쳐서, 같은 PC는 1명)</span></p>
 <table><tr><th>프로그램</th><th>지금</th><th>오늘</th><th>어제</th><th>이번 주</th><th>전체</th></tr>${rows}</table>
