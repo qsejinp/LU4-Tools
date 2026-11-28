@@ -86,6 +86,15 @@ export default {
       }
       return new Response('ok', { headers: { 'cache-control': 'no-store' } });
     }
+    // 통계에서 PC 한 대(한 줄)의 기록을 모두 지우기 (비밀키 필요): /delpc?key=…&id=…
+    // 접속 시간·캐릭터 기록을 지움. 프로그램 사용 횟수(오늘/전체 몇 명)는 그대로 둠. 그 PC가 다시 켜지면 0부터 새로 쌓임
+    if (url.pathname === '/delpc') {
+      const id = url.searchParams.get('id') || '';
+      if (!env.VIEW_KEY || url.searchParams.get('key') !== env.VIEW_KEY || !/^[a-f0-9]{16,40}$/.test(id)) return new Response('no', { status: 403 });
+      for (const t of ['use', 'seen', 'names', 'delnames']) await env.DB.prepare('DELETE FROM ' + t + ' WHERE id = ?1').bind(id).run();
+      await env.DB.prepare("UPDATE pings SET name = '' WHERE id = ?1").bind(id).run();
+      return new Response('ok', { headers: { 'cache-control': 'no-store' } });
+    }
     // 프로그램이 보내는 신호
     if (url.pathname === '/ping') {
       const id = url.searchParams.get('id') || '';
