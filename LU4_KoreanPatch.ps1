@@ -3,7 +3,7 @@
 #  -Bc    : 방송용 아이콘으로 켠 경우. 대미지 표시·지도·피로시스템 변경을 뺀 패치를 넣음
 #  -Watch : 윈도우 시작 때 뒤에서 켜 두는 모드. LU4 게임이 실행 중일 때만 사용 현황 신호를 보내고, 패치가 지워졌으면 알려 줌
 param([switch]$Watch, [switch]$Bc)
-$Ver = '20261128.2100'
+$Ver = '20261129.1100'
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -340,6 +340,10 @@ function Read-Name {
     $allTiles = ($script:NameScan % 6 -eq 1) -or ($script:NameTile -lt 0 -and $script:NameScan % 2 -eq 1)
     if ($allTiles) { $order += @(1, 4, 7, 2, 5, 8 | Where-Object { $order -notcontains $_ }) }
     $tw = [int]($cr.R * 0.38); $th = [int]($cr.B * 0.38); $sc = [Math]::Max(1.0, [Math]::Min(3.0, 2600.0 / $tw))
+    # 이 게임 창에서 모은 사냥 줄(이름별로 서로 다른 대미지 숫자와 본 시각). 10분 지난 것은 버림
+    if (-not $script:HuntSeen.ContainsKey([string]$procId)) { $script:HuntSeen[[string]$procId] = @{} }
+    $hunt = $script:HuntSeen[[string]$procId]
+    foreach ($hk in @($hunt.Keys)) { foreach ($nk in @($hunt[$hk].nums.Keys)) { if (([DateTime]::Now - $hunt[$hk].nums[$nk]).TotalMinutes -gt 10) { $hunt[$hk].nums.Remove($nk) } }; if (-not $hunt[$hk].nums.Count) { $hunt.Remove($hk) } }
     foreach ($ti in $order) {
       $rx = $ti % 3; $ry = [int][Math]::Floor($ti / 3)
       $x0 = [int][Math]::Min($cr.R - $tw, [Math]::Max(0, $cr.R * (0.31 * $rx))); $y0 = [int][Math]::Min($cr.B - $th, [Math]::Max(0, $cr.B * (0.31 * $ry)))
@@ -349,6 +353,16 @@ function Read-Name {
       $cnt = @{}; $raw = @{}
       foreach ($ln in $lines) {
         $t = $ln.Trim()
+        # 사냥 줄 "내이름 >> 대상 >> 대미지": 이름으로 시작하고 숫자로 끝남. 한 화면에 한두 줄만 보여도 되게, 대미지 숫자가 다른 줄을 10분 동안 모아서 셈
+        $hm = [regex]::Match($t, '^([A-Za-z][A-Za-z0-9_]{2,15})\s+(?:\S+\s+){0,6}?(\d[\d,.]{0,8})$')
+        if ($hm.Success -and $hm.Groups[1].Value -notmatch '^(?i)(HP|MP|CP|EXP|SP|Lv|DeepL|Chain|Compact|Always|Off|https?|www|discord)$') {
+          $hk = & $fold $hm.Groups[1].Value
+          if ($hk.Length -ge 3) {
+            if (-not $hunt.ContainsKey($hk)) { $hunt[$hk] = @{ nums = @{}; raws = @(); tile = $ti } }
+            $hunt[$hk].nums[($hm.Groups[2].Value -replace '[,.]', '')] = [DateTime]::Now; $hunt[$hk].raws += $hm.Groups[1].Value; $hunt[$hk].tile = $ti
+          }
+          continue
+        }
         if ($t -notmatch '^[A-Za-z][A-Za-z0-9_]{2,15}$' -or $t -match '^(?i)(HP|MP|CP|EXP|SP|Lv|DeepL|Chain|Compact|Always|Off)$') { continue }
         $k = & $fold $t; $cnt[$k] = 1 + [int]$cnt[$k]; if (-not $raw.ContainsKey($k)) { $raw[$k] = @() }; $raw[$k] += $t
       }
@@ -360,6 +374,16 @@ function Read-Name {
       if ($sureK.ContainsKey($best.Key)) { $b = $sureK[$best.Key]; $bKind = $(if ($ownK.ContainsKey($best.Key)) { 'own' } else { 'sys' }) }
       else { $b = [string](@($raw[$best.Key] | Group-Object -CaseSensitive | Sort-Object Count -Descending)[0].Name); $bKind = 'sys' }
       break
+    }
+    # 한 화면에서 3번 이상 본 이름이 없으면: 모아 둔 사냥 줄에서 서로 다른 대미지가 3개 이상이고 둘째보다 2배 이상 많은 이름
+    if (-not $b -and $hunt.Count) {
+      $hr = @($hunt.GetEnumerator() | Sort-Object { $_.Value.nums.Count } -Descending); $hb = $hr[0]; $hn = [int]$hb.Value.nums.Count
+      $script:NameDbg += ' 사냥줄:' + (@($hr | Select-Object -First 3 | ForEach-Object { [string]$_.Value.raws[0] + 'x' + $_.Value.nums.Count }) -join ',')
+      if ($hn -ge 3 -and ($hr.Count -lt 2 -or $hr[1].Value.nums.Count * 2 -le $hn)) {
+        $bN = $hn; $bOnly = $true; $script:NameTile = [int]$hb.Value.tile
+        if ($sureK.ContainsKey($hb.Key)) { $b = $sureK[$hb.Key]; $bKind = $(if ($ownK.ContainsKey($hb.Key)) { 'own' } else { 'sys' }) }
+        else { $b = [string](@($hb.Value.raws | Group-Object -CaseSensitive | Sort-Object Count -Descending)[0].Name); $bKind = 'sys' }
+      } elseif ($script:NameTile -lt 0) { $script:NameTile = [int]$hb.Value.tile }   # 사냥 줄이 보인 칸을 다음부터 매번 읽음
     }
   } finally { $full.Dispose() }
   # 이 게임 창에서 화면 전체(9칸)를 다 읽고도 시스템 창 이름을 못 찾은 횟수
@@ -381,7 +405,7 @@ function Read-Name {
   return $null
 }
 # 게임 창마다(프로세스 번호별로) 이름을 따로 기억함: 게임을 다시 켜면 새 창이라 다시 확인하고, 창을 두 개 켜면 둘 다 알 수 있음
-$script:NamePid = 0; $script:NameFullMiss = @{}; $script:WinName = @{}; $script:WinCand = @{}; $script:WinTick = @{}; $script:AllNames = @()
+$script:NamePid = 0; $script:TitleName = @{}; $script:NameFullMiss = @{}; $script:HuntSeen = @{}; $script:WinName = @{}; $script:WinCand = @{}; $script:WinTick = @{}; $script:AllNames = @()
 function Game-WinPids { return @(Game-Procs | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | ForEach-Object { [string]$_.Id }) }
 # 맨 앞 창이 게임이면 그 프로세스 번호, 아니면 0
 function Fg-GamePid {
@@ -418,10 +442,29 @@ function Prune-Names {
     $script:AllNames = @(@($vals | Where-Object { $_ -ceq $first }) + @($vals | Where-Object { $_ -cne $first }) | Select-Object -Unique)
   } catch {}
 }
+# 게임 창 제목 "LU4 - 캐릭터이름" 에서 이름을 읽음(게임이 직접 넣는 글자). 글자 인식이 필요 없어 직업·화면 배치와 상관없고, 창이 뒤에 있어도 됨
+function Title-Names($root) {
+  try {
+    $fg = 0; try { $h = [LU4K]::GetForegroundWindow(); $fgp = [uint32]0; [void][LU4K]::GetWindowThreadProcessId($h, [ref]$fgp); $fg = [int]$fgp } catch {}
+    $found = @()
+    foreach ($gp in @(Game-Procs | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero })) {
+      $k = [string]$gp.Id
+      $m = [regex]::Match([string]$gp.MainWindowTitle, '^\s*LU4\s*[-\u2013\u2014]\s*([A-Za-z0-9_]{2,24})\s*$')
+      if ($m.Success) {
+        $tn = $m.Groups[1].Value; $script:TitleName[$k] = $tn
+        if ([string]$script:WinName[$k] -cne $tn) { $found += ,@($k, $tn, [int]($gp.Id -eq $fg)) }
+      } else { [void]$script:TitleName.Remove($k) }   # 캐릭터 선택 화면 등: 제목에 이름이 없음
+    }
+    # 맨 앞 창을 마지막에 알림(char_name.txt 에 맨 앞 창의 이름이 남게)
+    foreach ($f in @($found | Sort-Object { $_[2] })) { Publish-Name $root $f[0] $f[1] 'sure' ('이름 확인: ' + $f[1] + ' / 게임 창 제목') }
+  } catch { Log ('창 제목 읽기 오류: ' + $_.Exception.Message) }
+}
 function Try-Name($root) {
   try {
+    Title-Names $root
     $fp = Fg-GamePid; if (-not $fp) { return }
     $key = [string]$fp
+    if ($script:TitleName.ContainsKey($key)) { return }   # 창 제목으로 이름을 아는 창은 화면을 읽지 않음
     $fk = { param($x) ((([string]$x) -replace '[^A-Za-z0-9_]', '').ToLower() -replace '[il1|]', 'l' -replace '0', 'o') }
     $known = [string]$script:WinName[$key]
     if ($known) {
