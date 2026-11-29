@@ -3,7 +3,7 @@
 #  -Bc    : 방송용 아이콘으로 켠 경우. 대미지 표시·지도·피로시스템 변경을 뺀 패치를 넣음
 #  -Watch : 윈도우 시작 때 뒤에서 켜 두는 모드. LU4 게임이 실행 중일 때만 사용 현황 신호를 보내고, 패치가 지워졌으면 알려 줌
 param([switch]$Watch, [switch]$Bc)
-$Ver = '20261129.1800'
+$Ver = '20261129.1810'
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -517,20 +517,6 @@ function Try-Name($root) {
     Publish-Name $root $key $nm 'sure' ('이름 확인: ' + $nm + ' / ' + [string]$r[2])
   } catch { Log ('이름 읽기 오류: ' + $_.Exception.Message) }
 }
-# 초대 창(파티초대·거래 요청 등) 저장 위치 지우기: 실수로 끌어 옮기면 게임이 그 자리를 기억함 -> 게임이 꺼져 있을 때 그 항목만 지워서 다음에 켜면 화면 가운데에 뜨게 함
-# 원하는 사람만: LU4_Tools 폴더에 invite_center.txt 가 있을 때만 동작. 다른 창 위치는 건드리지 않음
-function Reset-InviteWnd {
-  try {
-    if (-not (Test-Path (Join-Path $Data 'invite_center.txt'))) { return }
-    $f = Join-Path $env:LOCALAPPDATA 'LU4\Saved\Config\Windows\WindowsConfig.ini'
-    if (-not (Test-Path $f)) { return }
-    $b = [System.IO.File]::ReadAllBytes($f)
-    if ($b.Length -lt 4 -or $b.Length -gt 200000 -or ($b[0] -eq 0xFF -and $b[1] -eq 0xFE) -or $b[1] -eq 0) { return }
-    $enc = [System.Text.Encoding]::GetEncoding(28591); $t = $enc.GetString($b)
-    $n = [regex]::Replace($t, '(?m)^\[Wid_AcceptTimer_C\]\r?\n(?:(?!\[)[^\r\n]*\r?\n?)*', '')
-    if ($n -ne $t) { [System.IO.File]::WriteAllBytes($f, $enc.GetBytes($n)); Log '초대 창 위치를 가운데로 되돌림' }
-  } catch {}
-}
 function Start-Watcher {
   # 뒤에서 기다리는 모드가 꺼져 있으면 켬
   try {
@@ -581,7 +567,6 @@ if ($Watch) {
         if ($root -and (Has-AnyPatch $root) -and ([DateTime]::Now - $lastPing).TotalSeconds -ge 300) { Send-Live $root; $lastPing = [DateTime]::Now }
       } else {
         $was = $false
-        Reset-InviteWnd
         if (([DateTime]::Now - $lastUpd).TotalHours -ge 3) { $lastUpd = [DateTime]::Now; Self-Update }
       }
     } catch { Log ('기다리기 오류: ' + $_.Exception.Message) }
