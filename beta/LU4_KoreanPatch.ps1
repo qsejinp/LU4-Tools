@@ -3,7 +3,7 @@
 #  -Bc    : 방송용 아이콘으로 켠 경우. 대미지 표시·지도·피로시스템 변경을 뺀 패치를 넣음
 #  -Watch : 윈도우 시작 때 뒤에서 켜 두는 모드. LU4 게임이 실행 중일 때만 사용 현황 신호를 보내고, 패치가 지워졌으면 알려 줌
 param([switch]$Watch, [switch]$Bc)
-$Ver = '20261129.1810'
+$Ver = '20261130.0150'
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -142,6 +142,8 @@ $script:PG = 0
 function Test-Installed($root, $m) {
   $pk = Paks-Of $root
   foreach ($f in $m.files) { $p = Join-Path $pk $f.name; if (-not (Test-Path $p) -or (Get-Item $p).Length -ne $f.size) { return $false } }
+  # 크기는 같고 내용만 바뀐 새 패치(예: 이펙트 굵기 값만 바꾼 경우)도 알아채도록, 작은 파일(20MB 이하)은 내용까지 확인
+  foreach ($f in $m.files) { if ($f.size -le 20MB -and $f.sha) { $h = ''; try { $h = Sha256 (Join-Path $pk $f.name) } catch {}; if ($h -and $h -ne $f.sha) { return $false } } }   # 못 읽으면(게임이 잡고 있는 등) 그 파일은 넘어감
   return $true
 }
 function Has-AnyPatch($root) { try { return [bool]@(Get-ChildItem (Paks-Of $root) -Filter 'LU4-Korean*.pak' -ErrorAction SilentlyContinue).Count } catch { return $false } }
