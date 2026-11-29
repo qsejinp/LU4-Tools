@@ -3,7 +3,7 @@
 #  -Bc    : 방송용 아이콘으로 켠 경우. 대미지 표시·지도·피로시스템 변경을 뺀 패치를 넣음
 #  -Watch : 윈도우 시작 때 뒤에서 켜 두는 모드. LU4 게임이 실행 중일 때만 사용 현황 신호를 보내고, 패치가 지워졌으면 알려 줌
 param([switch]$Watch, [switch]$Bc)
-$Ver = '20261129.1130'
+$Ver = '20261130.0200'
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -142,6 +142,8 @@ $script:PG = 0
 function Test-Installed($root, $m) {
   $pk = Paks-Of $root
   foreach ($f in $m.files) { $p = Join-Path $pk $f.name; if (-not (Test-Path $p) -or (Get-Item $p).Length -ne $f.size) { return $false } }
+  # 크기는 같고 내용만 바뀐 새 패치(예: 이펙트 굵기 값만 바꾼 경우)도 알아채도록, 작은 파일(20MB 이하)은 내용까지 확인
+  foreach ($f in $m.files) { if ($f.size -le 20MB -and $f.sha) { $h = ''; try { $h = Sha256 (Join-Path $pk $f.name) } catch {}; if ($h -and $h -ne $f.sha) { return $false } } }   # 못 읽으면(게임이 잡고 있는 등) 그 파일은 넘어감
   return $true
 }
 function Has-AnyPatch($root) { try { return [bool]@(Get-ChildItem (Paks-Of $root) -Filter 'LU4-Korean*.pak' -ErrorAction SilentlyContinue).Count } catch { return $false } }
@@ -567,8 +569,9 @@ if ($Watch) {
         if ($root -and (Has-AnyPatch $root) -and ([DateTime]::Now - $lastPing).TotalSeconds -ge 300) { Send-Live $root; $lastPing = [DateTime]::Now }
       } else {
         $was = $false
-        if (([DateTime]::Now - $lastUpd).TotalHours -ge 3) { $lastUpd = [DateTime]::Now; Self-Update }
       }
+      # 프로그램 새 버전 확인: 30분마다, 게임이 켜져 있어도 확인(프로그램만 바뀌고 게임·패치 파일은 건드리지 않음)
+      if (([DateTime]::Now - $lastUpd).TotalMinutes -ge 30) { $lastUpd = [DateTime]::Now; Self-Update }
     } catch { Log ('기다리기 오류: ' + $_.Exception.Message) }
     # 게임이 켜져 있고 이름을 아직 모르면 처음 10분은 5초마다 읽어 봄. 그 밖에는 30초마다
     $fast = $false; try { $fast = $was -and $nameTries -lt 120 -and (Need-Name) } catch {}
