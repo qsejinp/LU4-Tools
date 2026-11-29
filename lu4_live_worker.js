@@ -1,7 +1,8 @@
 // LU4 Tools 실행 중인 사람 세기 (Cloudflare Worker + D1)  - made by DoZ
 // 프로그램이 5분마다 /ping 으로 무작위 번호를 보내면, 최근 10분 안에 보낸 번호를 "지금 실행 중"으로 셉니다.
 // 저장하는 것: 무작위 번호, 프로그램 종류, 버전, 캐릭터 이름(게임 창을 여러 개 켜면 여러 개), 그 PC에서 쓴 이름 기록, 처음/마지막 신호 시각, 날짜별 쓴 시간,
-//   같은 집(같은 인터넷) PC를 묶기 위한 '집 구분 번호'(접속 주소를 비밀키와 섞어 되돌릴 수 없게 바꾼 12글자. 접속 주소(IP) 자체는 저장하지 않음)
+//   같은 집 PC를 묶기 위한 '집 구분 번호'(프로그램이 집 공유기 번호를 되돌리기 어렵게 바꿔 보낸 값을, 서버가 비밀키와 한 번 더 섞은 12글자.
+//   공유기 번호와 접속 주소(IP)는 저장하지 않음)
 // 캐릭터 이름은 /json?key=비밀키 로만 볼 수 있음(비밀키는 Cloudflare의 Secret 변수 VIEW_KEY)
 
 const APPS = { chat: '채팅번역', meter: '사냥지표', patch: '한글패치' };
@@ -35,6 +36,9 @@ async function init(db) {
   await db.prepare('CREATE TABLE IF NOT EXISTS use (id TEXT NOT NULL, d INTEGER NOT NULL, sec INTEGER NOT NULL, PRIMARY KEY (id, d))').run();
   // 지운 이름 목록: 예전 버전 프로그램이 짐작한 이름을 계속 다시 보내도 되살아나지 않게 함
   await db.prepare('CREATE TABLE IF NOT EXISTS delnames (id TEXT NOT NULL, name TEXT NOT NULL, t INTEGER, PRIMARY KEY (id, name))').run();
+  // 같은 집 묶기: 공유기 기준 값(home). 예전에 접속 주소로 만들던 값(net)은 지움
+  try { await db.prepare('ALTER TABLE pings ADD COLUMN home TEXT').run(); } catch (e) { /* 이미 있음 */ }
+  try { await db.prepare("UPDATE pings SET net = NULL WHERE net IS NOT NULL").run(); } catch (e) {}
   ready = true;
 }
 
@@ -42,6 +46,10 @@ async function init(db) {
 const NOT_NAME = /privat|store|packag|^(sell|buy|sale)$/i;
 const NAME_RE = /^[A-Za-z0-9_\uAC00-\uD7A3]{2,24}$/;
 const HIST_SEC = 30 * 86400;       // PC별 이름 기록은 30일 동안 보여 줌
+async function homeCode(h, env) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(h + '|' + (env.VIEW_KEY || 'lu4-live')));
+  return [...new Uint8Array(buf)].slice(0, 6).map(b => b.toString(16).padStart(2, '0')).join('');
+}
 async function netCode(req, env) {
   const ip = req.headers.get('CF-Connecting-IP') || '';
   if (!ip) return '';
@@ -132,8 +140,9 @@ export default {
         "ON CONFLICT (id, app) DO UPDATE SET ver = ?3, last = ?4, name = CASE WHEN ?8 = 1 THEN '' WHEN ?5 <> '' THEN ?5 ELSE name END, gv = CASE WHEN ?6 > 0 THEN ?6 ELSE gv END, pv = CASE WHEN ?7 > 0 THEN ?7 ELSE pv END"
       ).bind(id, app, ver, now, name, gv, pv, clr).run();
       try {
-        const net = await netCode(req, env);
-        if (net) await env.DB.prepare('UPDATE pings SET net = ?1 WHERE id = ?2').bind(net, id).run();
+        // 같은 집 묶기: 프로그램이 보낸 '공유기 값'(h)을 비밀키와 한 번 더 섞어 저장. 접속 주소(IP)는 쓰지도 저장하지도 않음
+        const hv = (url.searchParams.get('h') || '').toLowerCase();
+        if (/^[a-f0-9]{16}$/.test(hv)) await env.DB.prepare('UPDATE pings SET home = ?1 WHERE id = ?2').bind(await homeCode(hv, env), id).run();
         for (const nm of (name ? name.split(', ') : [])) await env.DB.prepare('INSERT INTO names (id, name, last) VALUES (?1, ?2, ?3) ON CONFLICT (id, name) DO UPDATE SET last = ?3').bind(id, nm, now).run();
       } catch (e) { /* 기록 실패는 무시 */ }
       // 접속 시간: 앞 신호가 10분 안이면 그 사이 시간을 오늘 쓴 시간에 더함(프로그램 여러 개가 보내도 겹치지 않음). 아니면 새 접속 시작
@@ -176,7 +185,7 @@ export default {
     const key = url.searchParams.get('key') || '';
     if (env.VIEW_KEY && key === env.VIEW_KEY) {
       // 같은 PC가 프로그램마다 이름을 따로 보냄 -> 가장 긴 것(여러 캐릭터가 적힌 것)을 씀
-      const us = (await q("SELECT id, GROUP_CONCAT(COALESCE(name, ''), '|') names, GROUP_CONCAT(app) apps, MAX(last) last, MAX(COALESCE(net, '')) net FROM pings WHERE last >= ?1 GROUP BY id", now - LIVE_SEC))
+      const us = (await q("SELECT id, GROUP_CONCAT(COALESCE(name, ''), '|') names, GROUP_CONCAT(app) apps, MAX(last) last, MAX(COALESCE(home, '')) net FROM pings WHERE last >= ?1 GROUP BY id", now - LIVE_SEC))
         .map(u => ({ ...u, name: String(u.names || '').split('|').sort((x, y) => y.length - x.length)[0] || '' }))
         .sort((x, y) => x.name.localeCompare(y.name));
       const bl = await q("SELECT b.id id, COALESCE((SELECT MAX(COALESCE(p.name, '')) FROM pings p WHERE p.id = b.id), '') name FROM blocks b ORDER BY b.t");

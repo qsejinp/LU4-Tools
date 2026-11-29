@@ -3,7 +3,7 @@
 #  -Bc    : 방송용 아이콘으로 켠 경우. 대미지 표시·지도·피로시스템 변경을 뺀 패치를 넣음
 #  -Watch : 윈도우 시작 때 뒤에서 켜 두는 모드. LU4 게임이 실행 중일 때만 사용 현황 신호를 보내고, 패치가 지워졌으면 알려 줌
 param([switch]$Watch, [switch]$Bc)
-$Ver = '20261129.1100'
+$Ver = '20261129.1130'
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -224,6 +224,30 @@ function Get-Id {
 function Is-Blocked {
   try { $wc = New-Object System.Net.WebClient; try { return ($wc.DownloadString((($LiveUrl -replace '/ping$', '/check') + '?id=' + (Get-Id) + '&t=' + [DateTime]::UtcNow.Ticks)).Trim() -eq 'blocked') } finally { $wc.Dispose() } } catch { return $false }
 }
+# 집 공유기(기본 게이트웨이)의 고유 번호를 되돌리기 어렵게 바꾼 16글자. 같은 공유기를 쓰는 PC끼리 같은 값이 나옴
+# 사용 현황에서 '같은 집'으로 묶는 데만 씀(공유기 번호 자체는 보내지 않음). VPN을 써도 실제 랜카드 쪽 공유기를 봄. 6시간마다 다시 확인
+$script:HomeKey = ''; $script:HomeAt = [DateTime]::MinValue
+function Get-HomeKey {
+  if (([DateTime]::Now - $script:HomeAt).TotalHours -lt 6) { return $script:HomeKey }
+  $script:HomeAt = [DateTime]::Now; $script:HomeKey = ''
+  try {
+    $mac = ''
+    $cfgs = @(Get-NetIPConfiguration -ErrorAction Stop | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter -and $_.NetAdapter.Status -eq 'Up' })
+    $phys = @($cfgs | Where-Object { -not $_.NetAdapter.Virtual -and $_.NetAdapter.HardwareInterface })   # 실제 랜카드·와이파이 먼저(가상·VPN 어댑터는 뒤로)
+    foreach ($c in @($phys + $cfgs)) {
+      $gw = [string]@($c.IPv4DefaultGateway)[0].NextHop; if (-not $gw -or $gw -eq '0.0.0.0') { continue }
+      $nb = @(Get-NetNeighbor -IPAddress $gw -InterfaceIndex $c.InterfaceIndex -ErrorAction SilentlyContinue | Where-Object { $_.LinkLayerAddress })
+      foreach ($n in $nb) { $mx = ([string]$n.LinkLayerAddress -replace '[^0-9A-Fa-f]', '').ToUpper(); if ($mx.Length -eq 12 -and $mx -notmatch '^(0{12}|F{12})$') { $mac = $mx; break } }
+      if ($mac) { break }
+    }
+    if ($mac) {
+      $sha = [System.Security.Cryptography.SHA256]::Create()
+      $hx = -join ($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($mac + '|lu4-home')) | ForEach-Object { $_.ToString('x2') }); $sha.Dispose()
+      $script:HomeKey = $hx.Substring(0, 16)
+    }
+  } catch {}
+  return $script:HomeKey
+}
 function Send-Live($root) {
   try {
     $gv = $(if ($root) { Game-Ver $root } else { 0 })
@@ -232,7 +256,7 @@ function Send-Live($root) {
     # 확실한 이름(둘째 줄이 'sure')만 보냄. 없으면 x=1 로 '이름 확인 전'임을 알림
     $nm = ''; try { $nf = Join-Path $Data 'char_name.txt'; if (Test-Path $nf) { $nl2 = @(Get-Content $nf -TotalCount 2 -Encoding UTF8); if ($nl2.Count -ge 2 -and ([string]$nl2[1]).Trim() -eq 'sure') { $nm = ([string]$nl2[0]).Trim() }; if ($nm -notmatch '^[A-Za-z0-9_]{2,24}$' -or $nm -match '(?i)privat|store|packag|^(sell|buy|sale)$') { $nm = '' } } } catch {}
     $wc = New-Object System.Net.WebClient
-    try { [void]$wc.DownloadString(($LiveUrl + '?id=' + $id + '&app=patch&v=' + $Ver + '&g=' + $gv + '&pg=' + [int]$script:PG + '&n=' + [Uri]::EscapeDataString($nm) + $(if (-not $nm -and @($script:AllNames).Count -lt 1) { '&x=1' } else { '' }) + $(if (@($script:AllNames).Count -gt 1) { '&ns=' + [Uri]::EscapeDataString((@($script:AllNames | Select-Object -First 4) -join ',')) } else { '' }) + '&t=' + [DateTime]::UtcNow.Ticks)) } finally { $wc.Dispose() }
+    try { [void]$wc.DownloadString(($LiveUrl + '?id=' + $id + '&app=patch&v=' + $Ver + '&g=' + $gv + '&pg=' + [int]$script:PG + '&n=' + [Uri]::EscapeDataString($nm) + $(if (-not $nm -and @($script:AllNames).Count -lt 1) { '&x=1' } else { '' }) + $(if (Get-HomeKey) { '&h=' + (Get-HomeKey) } else { '' }) + $(if (@($script:AllNames).Count -gt 1) { '&ns=' + [Uri]::EscapeDataString((@($script:AllNames | Select-Object -First 4) -join ',')) } else { '' }) + '&t=' + [DateTime]::UtcNow.Ticks)) } finally { $wc.Dispose() }
   } catch {}
 }
 # ---------- 캐릭터 이름 확인(사용 현황용): 채팅번역·사냥지표를 안 쓰는 PC에서, 게임 창 왼쪽 위 상태창의 이름을 읽음 ----------
