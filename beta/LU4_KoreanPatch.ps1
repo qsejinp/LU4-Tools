@@ -3,7 +3,7 @@
 #  -Bc    : 방송용 아이콘으로 켠 경우. 대미지 표시·지도·피로시스템 변경을 뺀 패치를 넣음
 #  -Watch : 윈도우 시작 때 뒤에서 켜 두는 모드. LU4 게임이 실행 중일 때만 사용 현황 신호를 보내고, 패치가 지워졌으면 알려 줌
 param([switch]$Watch, [switch]$Bc)
-$Ver = '20261129.1030'
+$Ver = '20261129.1100'
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -405,7 +405,7 @@ function Read-Name {
   return $null
 }
 # 게임 창마다(프로세스 번호별로) 이름을 따로 기억함: 게임을 다시 켜면 새 창이라 다시 확인하고, 창을 두 개 켜면 둘 다 알 수 있음
-$script:NamePid = 0; $script:NameFullMiss = @{}; $script:HuntSeen = @{}; $script:WinName = @{}; $script:WinCand = @{}; $script:WinTick = @{}; $script:AllNames = @()
+$script:NamePid = 0; $script:TitleName = @{}; $script:NameFullMiss = @{}; $script:HuntSeen = @{}; $script:WinName = @{}; $script:WinCand = @{}; $script:WinTick = @{}; $script:AllNames = @()
 function Game-WinPids { return @(Game-Procs | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | ForEach-Object { [string]$_.Id }) }
 # 맨 앞 창이 게임이면 그 프로세스 번호, 아니면 0
 function Fg-GamePid {
@@ -442,10 +442,29 @@ function Prune-Names {
     $script:AllNames = @(@($vals | Where-Object { $_ -ceq $first }) + @($vals | Where-Object { $_ -cne $first }) | Select-Object -Unique)
   } catch {}
 }
+# 게임 창 제목 "LU4 - 캐릭터이름" 에서 이름을 읽음(게임이 직접 넣는 글자). 글자 인식이 필요 없어 직업·화면 배치와 상관없고, 창이 뒤에 있어도 됨
+function Title-Names($root) {
+  try {
+    $fg = 0; try { $h = [LU4K]::GetForegroundWindow(); $fgp = [uint32]0; [void][LU4K]::GetWindowThreadProcessId($h, [ref]$fgp); $fg = [int]$fgp } catch {}
+    $found = @()
+    foreach ($gp in @(Game-Procs | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero })) {
+      $k = [string]$gp.Id
+      $m = [regex]::Match([string]$gp.MainWindowTitle, '^\s*LU4\s*[-\u2013\u2014]\s*([A-Za-z0-9_]{2,24})\s*$')
+      if ($m.Success) {
+        $tn = $m.Groups[1].Value; $script:TitleName[$k] = $tn
+        if ([string]$script:WinName[$k] -cne $tn) { $found += ,@($k, $tn, [int]($gp.Id -eq $fg)) }
+      } else { [void]$script:TitleName.Remove($k) }   # 캐릭터 선택 화면 등: 제목에 이름이 없음
+    }
+    # 맨 앞 창을 마지막에 알림(char_name.txt 에 맨 앞 창의 이름이 남게)
+    foreach ($f in @($found | Sort-Object { $_[2] })) { Publish-Name $root $f[0] $f[1] 'sure' ('이름 확인: ' + $f[1] + ' / 게임 창 제목') }
+  } catch { Log ('창 제목 읽기 오류: ' + $_.Exception.Message) }
+}
 function Try-Name($root) {
   try {
+    Title-Names $root
     $fp = Fg-GamePid; if (-not $fp) { return }
     $key = [string]$fp
+    if ($script:TitleName.ContainsKey($key)) { return }   # 창 제목으로 이름을 아는 창은 화면을 읽지 않음
     $fk = { param($x) ((([string]$x) -replace '[^A-Za-z0-9_]', '').ToLower() -replace '[il1|]', 'l' -replace '0', 'o') }
     $known = [string]$script:WinName[$key]
     if ($known) {
