@@ -173,6 +173,8 @@ export default {
     const total = await q('SELECT app, COUNT(*) n FROM pings GROUP BY app');
     const people = await q('SELECT COUNT(DISTINCT id) n FROM pings WHERE last >= ?1', now - LIVE_SEC);
     const vers = await q('SELECT app, ver, COUNT(*) n FROM pings WHERE last >= ?1 GROUP BY app, ver ORDER BY ver DESC', now - LIVE_SEC);
+    // 최근 3일 안에 켠 PC 전체의 '마지막으로 켰을 때' 버전(꺼져 있는 PC 포함). versRecent
+    const versRecent = await q('SELECT app, ver, COUNT(*) n, MAX(last) last FROM pings WHERE last >= ?1 GROUP BY app, ver ORDER BY app DESC, ver DESC', now - 3 * 86400);
     const pick = (rows, app) => (rows.find(r => r.app === app) || { n: 0 }).n;
     const data = {};
     for (const a in APPS) data[a] = { live: pick(live, a), today: pick(today, a), yday: pick(yday, a), week: pick(week, a), total: pick(total, a) };
@@ -258,6 +260,8 @@ for(var i=0;i<hs.length;i++)(function(i){hs[i].style.cursor='pointer';hs[i].oncl
     // 보기 좋은 페이지 (1분마다 새로고침)
     const rows = Object.keys(APPS).map(a =>
       `<tr><td>${APPS[a]}</td><td class="big">${data[a].live}</td><td>${data[a].today}</td><td>${data[a].yday}</td><td>${data[a].week}</td><td>${data[a].total}</td></tr>`).join('');
+    const agoTxt = t => { const m = Math.max(0, Math.floor((now - t) / 60)); return m < 6 ? '지금 켜짐' : m < 60 ? m + '분 전' : m < 1440 ? Math.floor(m / 60) + '시간 전' : Math.floor(m / 1440) + '일 전'; };
+    const vrows3 = versRecent.map(v => `<li>${esc(APPS[v.app] || v.app)} ${esc(v.ver || '?')} : ${v.n}대 <span class="sub">(가장 최근 ${agoTxt(v.last)})</span></li>`).join('') || '<li>없음</li>';
     const vrows = vers.map(v => `<li>${esc(APPS[v.app] || v.app)} ${esc(v.ver || '?')} : ${v.n}명</li>`).join('') || '<li>없음</li>';
     const html = `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="refresh" content="${data.stats ? 300 : 60}"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex"><title>LU4 Tools 사용자</title>
@@ -273,6 +277,7 @@ th{color:#aaa;font-weight:normal;font-size:13px}td:first-child{text-align:left}.
 ${data.game.ver ? `<p class="sub" style="${data.game.updated ? 'color:#ff7a6a;font-weight:bold' : ''}">${data.game.updated ? '게임이 업데이트됨! ' : ''}게임 버전 ${data.game.ver} · 한글패치는 ${data.game.patchFor || '?'}용</p>` : ''}
 <p class="sub">지금 = 최근 10분 안에 신호가 온 PC · 오늘/어제/이번 주(월요일부터) = 한국 시간 기준 · 1분마다 자동 새로고침</p>
 <p class="sub">실행 중인 버전</p><ul>${vrows}</ul>
+<p class="sub">최근 3일 안에 켠 PC 전체의 버전 (꺼져 있는 PC는 마지막으로 켰을 때 버전)</p><ul>${vrows3}</ul>
 ${statHtml}
 <p class="sub">made by DoZ</p></body></html>`;
     return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
