@@ -4,6 +4,7 @@ BADARO
 Brutus
 buff1004
 CFH
+coma7
 DAL
 DarkHier
 DickGiving
