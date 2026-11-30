@@ -19,6 +19,8 @@ async function init(db) {
   // 한글패치 프로그램이 알려 주는 게임 버전(gv)과, 올려 둔 패치가 맞는 게임 버전(pv)
   try { await db.prepare('ALTER TABLE pings ADD COLUMN gv INTEGER').run(); } catch (e) { /* 이미 있음 */ }
   try { await db.prepare('ALTER TABLE pings ADD COLUMN pv INTEGER').run(); } catch (e) { /* 이미 있음 */ }
+  // pd: 그 PC에 들어 있는 패치 내용 버전(한글패치 프로그램이 알림). perPcVer
+  try { await db.prepare('ALTER TABLE pings ADD COLUMN pd TEXT').run(); } catch (e) { /* 이미 있음 */ }
   // 날짜별 사용 기록(한국 시간 날짜 번호): 어제/이번 주를 세기 위함
   await db.prepare('CREATE TABLE IF NOT EXISTS days (id TEXT NOT NULL, app TEXT NOT NULL, d INTEGER NOT NULL, PRIMARY KEY (id, app, d))').run();
   // 처음 한 번: 예전 기록(처음/마지막 신호 날짜)으로 채워 둠
@@ -116,6 +118,7 @@ export default {
       else if (names.length === 1 && !name) name = names[0];
       const num = k => { const v = url.searchParams.get(k) || ''; return /^\d{1,6}$/.test(v) ? parseInt(v, 10) : 0; };
       const gv = num('g'), pv = num('pg');
+      const pdRaw = url.searchParams.get('pd') || ''; const pd = /^[0-9A-Za-z.\-]{1,24}$/.test(pdRaw) ? pdRaw : '';
       // x=1: 프로그램이 '아직 확실한 이름이 없음'을 알림 -> 예전에 짐작으로 올라간 이름을 지움
       const clr = (url.searchParams.get('x') === '1' && !name) ? 1 : 0;
       if (!/^[a-f0-9]{16,40}$/.test(id) || !(app in APPS) || (ver && !/^\d{8}\.\d{4}$/.test(ver))) {
@@ -139,6 +142,7 @@ export default {
         'INSERT INTO pings (id, app, ver, first, last, name, gv, pv) VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, ?7) ' +
         "ON CONFLICT (id, app) DO UPDATE SET ver = ?3, last = ?4, name = CASE WHEN ?8 = 1 THEN '' WHEN ?5 <> '' THEN ?5 ELSE name END, gv = CASE WHEN ?6 > 0 THEN ?6 ELSE gv END, pv = CASE WHEN ?7 > 0 THEN ?7 ELSE pv END"
       ).bind(id, app, ver, now, name, gv, pv, clr).run();
+      if (pd) await env.DB.prepare('UPDATE pings SET pd = ?3 WHERE id = ?1 AND app = ?2').bind(id, app, pd).run();
       try {
         // 같은 집 묶기: 프로그램이 보낸 '공유기 값'(h)을 비밀키와 한 번 더 섞어 저장. 접속 주소(IP)는 쓰지도 저장하지도 않음
         const hv = (url.searchParams.get('h') || '').toLowerCase();
@@ -213,11 +217,14 @@ export default {
         rows: useTot.map(r => ({ id: r.id, on: nameOf[r.id] || [], past: (hist[r.id] || []).filter(x => !(nameOf[r.id] || []).some(y => y.toLowerCase() === x.toLowerCase())).slice(0, 8),
           chars: (chars[r.id] || []).slice(0, 9), total: r.t, today: day[r.id] || 0, days: r.dn, last: (seen[r.id] || {}).last || 0, live: liveSet.has(r.id) })).sort((x, y) => y.total - x.total).slice(0, 300)
       };
+      // PC별 프로그램 버전(앱마다)과 패치 내용 버전
+      const vrs = await q('SELECT id, app, ver, pd FROM pings WHERE last >= ?1', now - LIVE_SEC);
+      const verOf = {}, pdOf = {}; for (const r of vrs) { (verOf[r.id] = verOf[r.id] || {})[r.app] = r.ver || ''; if (r.app === 'patch' && r.pd) pdOf[r.id] = r.pd; }
       data.users = us.map(u => {
         const cur = String(u.name || '').split(', ').filter(x => x && !NOT_NAME.test(x));
         const low = new Set(cur.map(x => x.toLowerCase()));
         return { id: u.id, name: cur.join(', ') || '(이름 확인 전)', on: cur, past: (hist[u.id] || []).filter(x => !low.has(x.toLowerCase())).slice(0, 8),
-          chars: (chars[u.id] || []).slice(0, 9), net: u.net || '', since: (seen[u.id] || {}).since || 0, today: day[u.id] || 0, total: (tot[u.id] || {}).t || 0, apps: String(u.apps || '').split(',').filter(a => a in APPS), ago: now - u.last, blocked: bset.has(u.id) };
+          chars: (chars[u.id] || []).slice(0, 9), vers: verOf[u.id] || {}, pd: pdOf[u.id] || '', net: u.net || '', since: (seen[u.id] || {}).since || 0, today: day[u.id] || 0, total: (tot[u.id] || {}).t || 0, apps: String(u.apps || '').split(',').filter(a => a in APPS), ago: now - u.last, blocked: bset.has(u.id) };
       });
       data.blocked = bl.map(b => ({ id: b.id, name: b.name || '(이름 확인 전)' }));
     }
