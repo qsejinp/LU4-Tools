@@ -3,7 +3,7 @@
 #  -Bc    : 방송용 아이콘으로 켠 경우. 대미지 표시·지도·피로시스템 변경을 뺀 패치를 넣음
 #  -Watch : 윈도우 시작 때 뒤에서 켜 두는 모드. LU4 게임이 실행 중일 때만 사용 현황 신호를 보내고, 패치가 지워졌으면 알려 줌
 param([switch]$Watch, [switch]$Bc)
-$Ver = '20261130.0200'
+$Ver = '20261130.1830'
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -39,9 +39,9 @@ function Get-Text($url) {
   $wc = New-Object System.Net.WebClient; $wc.Encoding = [System.Text.Encoding]::UTF8
   try { return $wc.DownloadString(($url + '?t=' + [DateTime]::UtcNow.Ticks)) } finally { $wc.Dispose() }
 }
-$cfg = @{ game = '' ; files = @() }
-try { if (Test-Path $CfgPath) { $j = Get-Content $CfgPath -Raw -Encoding UTF8 | ConvertFrom-Json; if ($j.game) { $cfg.game = [string]$j.game }; if ($j.files) { $cfg.files = @($j.files | ForEach-Object { [string]$_ }) } } } catch {}
-function Save-Cfg { try { @{ game = $cfg.game; files = @($cfg.files) } | ConvertTo-Json | Set-Content -Path $CfgPath -Encoding UTF8 } catch {} }
+$cfg = @{ game = '' ; files = @(); pver = '' }   # pver: 이 PC에 들어 있는 패치 내용 버전(사용자현황에 알림)
+try { if (Test-Path $CfgPath) { $j = Get-Content $CfgPath -Raw -Encoding UTF8 | ConvertFrom-Json; if ($j.game) { $cfg.game = [string]$j.game }; if ($j.files) { $cfg.files = @($j.files | ForEach-Object { [string]$_ }) }; if ($j.pver) { $cfg.pver = [string]$j.pver } } } catch {}
+function Save-Cfg { try { @{ game = $cfg.game; files = @($cfg.files); pver = [string]$cfg.pver } | ConvertTo-Json | Set-Content -Path $CfgPath -Encoding UTF8 } catch {} }
 
 # ---------- 프로그램 자체 업데이트(파일 하나라서 받아서 바꾸고 다시 켬) ----------
 function Self-Update {
@@ -211,7 +211,7 @@ function Install-Patch($root, $m) {
     if (Test-Path $to) { Remove-Item $to -Force }
     Move-Item $tt $to -Force
   }
-  $cfg.files = $names; Save-Cfg
+  $cfg.files = $names; $cfg.pver = [string]$m.ver; Save-Cfg
   Log ('패치 넣음: ' + $m.ver + ' -> ' + $pk)
 }
 
@@ -258,7 +258,7 @@ function Send-Live($root) {
     # 확실한 이름(둘째 줄이 'sure')만 보냄. 없으면 x=1 로 '이름 확인 전'임을 알림
     $nm = ''; try { $nf = Join-Path $Data 'char_name.txt'; if (Test-Path $nf) { $nl2 = @(Get-Content $nf -TotalCount 2 -Encoding UTF8); if ($nl2.Count -ge 2 -and ([string]$nl2[1]).Trim() -eq 'sure') { $nm = ([string]$nl2[0]).Trim() }; if ($nm -notmatch '^[A-Za-z0-9_]{2,24}$' -or $nm -match '(?i)privat|store|packag|^(sell|buy|sale)$') { $nm = '' } } } catch {}
     $wc = New-Object System.Net.WebClient
-    try { [void]$wc.DownloadString(($LiveUrl + '?id=' + $id + '&app=patch&v=' + $Ver + '&g=' + $gv + '&pg=' + [int]$script:PG + '&n=' + [Uri]::EscapeDataString($nm) + $(if (-not $nm -and @($script:AllNames).Count -lt 1) { '&x=1' } else { '' }) + $(if (Get-HomeKey) { '&h=' + (Get-HomeKey) } else { '' }) + $(if (@($script:AllNames).Count -gt 1) { '&ns=' + [Uri]::EscapeDataString((@($script:AllNames | Select-Object -First 4) -join ',')) } else { '' }) + '&t=' + [DateTime]::UtcNow.Ticks)) } finally { $wc.Dispose() }
+    try { [void]$wc.DownloadString(($LiveUrl + '?id=' + $id + '&app=patch&v=' + $Ver + '&g=' + $gv + '&pg=' + [int]$script:PG + $(if ($cfg.pver -match '^[0-9A-Za-z.\-]{1,24}$') { '&pd=' + $cfg.pver } else { '' }) + '&n=' + [Uri]::EscapeDataString($nm) + $(if (-not $nm -and @($script:AllNames).Count -lt 1) { '&x=1' } else { '' }) + $(if (Get-HomeKey) { '&h=' + (Get-HomeKey) } else { '' }) + $(if (@($script:AllNames).Count -gt 1) { '&ns=' + [Uri]::EscapeDataString((@($script:AllNames | Select-Object -First 4) -join ',')) } else { '' }) + '&t=' + [DateTime]::UtcNow.Ticks)) } finally { $wc.Dispose() }
   } catch {}
 }
 # ---------- 캐릭터 이름 확인(사용 현황용): 채팅번역·사냥지표를 안 쓰는 PC에서, 게임 창 왼쪽 위 상태창의 이름을 읽음 ----------
@@ -592,7 +592,7 @@ try {
   if (-not $man) {
     if (Has-AnyPatch $root) { $note = '한글패치가 들어 있어요. (인터넷 연결이 안 돼서 최신인지는 확인 못 했어요)' }
     else { Msg "한글패치가 없는데, 인터넷 연결이 안 돼서 받지 못했어요.`n연결을 확인하고 다시 눌러 주세요." 'OK' 'Warning' | Out-Null; exit }
-  } elseif (Test-Installed $root $man) { $note = '한글패치가 들어 있어요.' }
+  } elseif (Test-Installed $root $man) { $note = '한글패치가 들어 있어요.'; if ($cfg.pver -ne [string]$man.ver) { $cfg.pver = [string]$man.ver; Save-Cfg } }
   else {
     if (Game-Running) { Msg "게임이 켜져 있어요.`n게임을 끄고 다시 눌러 주세요. (켜져 있을 때는 패치를 넣을 수 없어요)" 'OK' 'Warning' | Out-Null; exit }
     # 게임이 업데이트돼서 올려 둔 패치와 게임 버전이 다르면 먼저 물어봄
