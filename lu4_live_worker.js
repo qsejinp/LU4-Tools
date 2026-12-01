@@ -302,6 +302,13 @@ for(var i=0;i<hs.length;i++)(function(i){hs[i].style.cursor='pointer';hs[i].oncl
       `<tr><td>${APPS[a]}</td><td class="big">${data[a].live}</td><td>${data[a].today}</td><td>${data[a].yday}</td><td>${data[a].week}</td><td>${data[a].total}</td></tr>`).join('');
     const agoTxt = t => { const m = Math.max(0, Math.floor((now - t) / 60)); return m < 6 ? '지금 켜짐' : m < 60 ? m + '분 전' : m < 1440 ? Math.floor(m / 60) + '시간 전' : Math.floor(m / 1440) + '일 전'; };
     const vrows3 = versRecent.map(v => `<li>${esc(APPS[v.app] || v.app)} ${esc(v.ver || '?')} : ${v.n}대 <span class="sub">(가장 최근 ${agoTxt(v.last)})</span></li>`).join('') || '<li>없음</li>';
+    // 지금 배포된 최신 버전(GitHub에 올려 둔 값). relList
+    const raw = 'https://raw.githubusercontent.com/qsejinp/LU4-Tools/main/';
+    const getTxt = async f => { try { const r = await fetch(raw + f, { cf: { cacheTtl: 120 } }); return r.ok ? (await r.text()).replace(/^\uFEFF/, '') : ''; } catch (e) { return ''; } };
+    const [mf, mfb, vp, vm, vc] = await Promise.all(['patch/manifest.txt', 'patch_bc/manifest.txt', 'LU4_KoreanPatch_version.txt', 'LU4_GrindMeter_version.txt', 'LU4_ChatTranslate_version.txt'].map(getTxt));
+    const verOfMf = t => ((/^ver=(\S+)/m.exec(t) || [])[1] || '');
+    const rel = [['한글패치 내용', verOfMf(mf)], ['한글패치 내용(방송용)', verOfMf(mfb)], ['한글패치 프로그램', vp.trim()], ['사냥지표', vm.trim()], ['채팅번역', vc.trim()]];
+    const relRows = rel.map(r => `<li>${esc(r[0])} : ${esc(/^[0-9A-Za-z.\-]{1,24}$/.test(r[1]) ? r[1] : '확인 못 함')}</li>`).join('');
     const vrows = vers.map(v => `<li>${esc(APPS[v.app] || v.app)} ${esc(v.ver || '?')} : ${v.n}명</li>`).join('') || '<li>없음</li>';
     const html = `<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="refresh" content="${data.stats ? 300 : 60}"><meta name="referrer" content="no-referrer"><meta name="robots" content="noindex"><title>LU4 Tools 사용자</title>
@@ -316,6 +323,7 @@ th{color:#aaa;font-weight:normal;font-size:13px}td:first-child{text-align:left}.
 <table><tr><th>프로그램</th><th>지금</th><th>오늘</th><th>어제</th><th>이번 주</th><th>전체</th></tr>${rows}</table>
 ${data.game.ver ? `<p class="sub" style="${data.game.updated ? 'color:#ff7a6a;font-weight:bold' : ''}">${data.game.updated ? '게임이 업데이트됨! ' : ''}게임 버전 ${data.game.ver} · 한글패치는 ${data.game.patchFor || '?'}용</p>` : ''}
 <p class="sub">지금 = 최근 10분 안에 신호가 온 PC · 오늘/어제/이번 주(월요일부터) = 한국 시간 기준 · 1분마다 자동 새로고침</p>
+<p class="sub">현재 최신 버전 (배포된 것)</p><ul>${relRows}</ul>
 <p class="sub">실행 중인 버전</p><ul>${vrows}</ul>
 <p class="sub">최근 3일 안에 켠 PC 전체의 버전 (꺼져 있는 PC는 마지막으로 켰을 때 버전)</p><ul>${vrows3}</ul>
 ${statHtml}
