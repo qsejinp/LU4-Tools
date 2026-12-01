@@ -28,6 +28,8 @@ async function init(db) {
   await db.prepare('INSERT OR IGNORE INTO days (id, app, d) SELECT id, app, CAST((first + ?1) / 86400 AS INTEGER) FROM pings').bind(KST).run();
   // 차단한 PC(고유 번호): 한글패치를 새로 받거나 다시 넣지 못하게
   await db.prepare('CREATE TABLE IF NOT EXISTS blocks (id TEXT PRIMARY KEY, t INTEGER)').run();
+  // 한 사람의 PC 여러 대(집·회사)를 한 줄로 합쳐 보기 위한 표시. minePc
+  await db.prepare('CREATE TABLE IF NOT EXISTS mine (id TEXT PRIMARY KEY, t INTEGER)').run();
   // 같은 집 묶기용 구분 번호 / PC별로 쓴 캐릭터 이름 기록
   try { await db.prepare('ALTER TABLE pings ADD COLUMN net TEXT').run(); } catch (e) { /* 이미 있음 */ }
   await db.prepare('CREATE TABLE IF NOT EXISTS names (id TEXT NOT NULL, name TEXT NOT NULL, last INTEGER, PRIMARY KEY (id, name))').run();
@@ -80,6 +82,15 @@ export default {
       if (!env.VIEW_KEY || url.searchParams.get('key') !== env.VIEW_KEY || !/^[a-f0-9]{16,40}$/.test(id)) return new Response('no', { status: 403 });
       if (url.searchParams.get('on') === '0') await env.DB.prepare('DELETE FROM blocks WHERE id = ?1').bind(id).run();
       else await env.DB.prepare('INSERT OR REPLACE INTO blocks (id, t) VALUES (?1, ?2)').bind(id, now).run();
+      return new Response('ok', { headers: { 'cache-control': 'no-store' } });
+    }
+    // 내 PC 합치기 표시/해제 (비밀키 필요): /mine?key=…&id=…&on=1 | 0 | clear(모두 풀기)
+    if (url.pathname === '/mine') {
+      const id = url.searchParams.get('id') || '', on = url.searchParams.get('on');
+      if (!env.VIEW_KEY || url.searchParams.get('key') !== env.VIEW_KEY || !/^[a-f0-9]{16,40}$/.test(id)) return new Response('no', { status: 403 });
+      if (on === 'clear') await env.DB.prepare('DELETE FROM mine').run();
+      else if (on === '0') await env.DB.prepare('DELETE FROM mine WHERE id = ?1').bind(id).run();
+      else await env.DB.prepare('INSERT OR REPLACE INTO mine (id, t) VALUES (?1, ?2)').bind(id, now).run();
       return new Response('ok', { headers: { 'cache-control': 'no-store' } });
     }
     // 잘못 기록된 캐릭터 이름 지우기 (비밀키 필요): /delname?key=…&id=…&n=이름
@@ -227,6 +238,28 @@ export default {
           chars: (chars[u.id] || []).slice(0, 9), vers: verOf[u.id] || {}, pd: pdOf[u.id] || '', net: u.net || '', since: (seen[u.id] || {}).since || 0, today: day[u.id] || 0, total: (tot[u.id] || {}).t || 0, apps: String(u.apps || '').split(',').filter(a => a in APPS), ago: now - u.last, blocked: bset.has(u.id) };
       });
       data.blocked = bl.map(b => ({ id: b.id, name: b.name || '(이름 확인 전)' }));
+      // 내 PC 합치기: 표시한 PC가 2대 이상이면 통계·현황에서 한 줄로(시간은 더하고, 접속일은 겹치는 날을 한 번만 셈)
+      const mineIds = (await q('SELECT id FROM mine')).map(r => r.id);
+      data.mine = mineIds;
+      const mset = new Set(mineIds);
+      const uniq = a => { const seenL = new Set(), o = []; for (const x of a) { const k = String(x).toLowerCase(); if (x && !seenL.has(k)) { seenL.add(k); o.push(x); } } return o; };
+      const mergeChars = list => { const cm = new Map(); for (const m of list) for (const c of (m.chars || [])) if (c && c.n) cm.set(c.n, (cm.get(c.n) || 0) + (c.s || 0)); return [...cm].map(([n, s]) => ({ n, s })).sort((a, b) => b.s - a.s).slice(0, 9); };
+      const mr = data.stats.rows.filter(r => mset.has(r.id)).sort((a, b) => b.total - a.total);
+      if (mr.length >= 2) {
+        const on = uniq(mr.flatMap(m => m.on || [])), lowOn = new Set(on.map(x => x.toLowerCase()));
+        const dd = await q('SELECT COUNT(DISTINCT d) n FROM use WHERE id IN (' + mr.map((_, i) => '?' + (i + 1)).join(',') + ')', ...mr.map(m => m.id));
+        const row = { id: mr[0].id, ids: mr.map(m => m.id), on, past: uniq(mr.flatMap(m => m.past || [])).filter(x => !lowOn.has(x.toLowerCase())).slice(0, 8), chars: mergeChars(mr),
+          total: mr.reduce((x, m) => x + m.total, 0), today: mr.reduce((x, m) => x + m.today, 0), days: (dd[0] && dd[0].n) || Math.max(...mr.map(m => m.days)), last: Math.max(...mr.map(m => m.last || 0)), live: mr.some(m => m.live), merged: true };
+        data.stats.rows = [...data.stats.rows.filter(r => !mset.has(r.id)), row].sort((x, y) => y.total - x.total);
+      }
+      const mu = data.users.filter(u => mset.has(u.id)).sort((a, b) => (a.since || 9e15) - (b.since || 9e15));
+      if (mu.length >= 2) {
+        const on = uniq(mu.flatMap(m => m.on || [])), lowOn = new Set(on.map(x => x.toLowerCase())), p0 = mu[0];
+        const one = { id: p0.id, ids: mu.map(m => m.id), name: on.join(', ') || '(이름 확인 전)', on, past: uniq(mu.flatMap(m => m.past || [])).filter(x => !lowOn.has(x.toLowerCase())).slice(0, 8), chars: mergeChars(mu),
+          vers: p0.vers, pd: p0.pd, net: p0.net, since: p0.since || 0, today: mu.reduce((x, m) => x + m.today, 0), total: mu.reduce((x, m) => x + m.total, 0),
+          apps: [...new Set(mu.flatMap(m => m.apps))], ago: Math.min(...mu.map(m => m.ago)), blocked: mu.some(m => m.blocked), merged: true };
+        data.users = [...data.users.filter(u => !mset.has(u.id)), one];
+      }
     }
 
     if (url.pathname === '/json') {
