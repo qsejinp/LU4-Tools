@@ -200,7 +200,9 @@ export default {
     data.game.updated = data.game.ver > 0 && data.game.patchFor > 0 && data.game.ver !== data.game.patchFor;
     // 캐릭터 이름 목록: 비밀키가 맞을 때만
     const key = url.searchParams.get('key') || '';
-    if (env.VIEW_KEY && key === env.VIEW_KEY) {
+    // 보기 전용 키(READ_KEY): 웹 화면만 열림. 차단·삭제·합치기(/block /delname /delpc /mine)와 /json 은 안 됨 -> 다른 사람에게 줘도 보기만 가능. readOnlyKey
+    const readOnly = !!(env.READ_KEY && env.READ_KEY.length >= 8 && key === env.READ_KEY && env.READ_KEY !== env.VIEW_KEY && url.pathname !== '/json');
+    if ((env.VIEW_KEY && key === env.VIEW_KEY) || readOnly) {
       // 같은 PC가 프로그램마다 이름을 따로 보냄 -> 가장 긴 것(여러 캐릭터가 적힌 것)을 씀
       const us = (await q("SELECT id, GROUP_CONCAT(COALESCE(name, ''), '|') names, GROUP_CONCAT(app) apps, MAX(last) last, MAX(COALESCE(home, '')) net FROM pings WHERE last >= ?1 GROUP BY id", now - LIVE_SEC))
         .map(u => ({ ...u, name: String(u.names || '').split('|').sort((x, y) => y.length - x.length)[0] || '' }))
