@@ -43,7 +43,23 @@ async function init(db) {
   // 같은 집 묶기: 공유기 기준 값(home). 예전에 접속 주소로 만들던 값(net)은 지움
   try { await db.prepare('ALTER TABLE pings ADD COLUMN home TEXT').run(); } catch (e) { /* 이미 있음 */ }
   try { await db.prepare("UPDATE pings SET net = NULL WHERE net IS NOT NULL").run(); } catch (e) {}
+  // 혈맹원 명단 고침(추가·삭제): GitHub의 기본 명단에 더하거나 뺌. del=1 이면 명단에서 뺌. clanEdit
+  await db.prepare('CREATE TABLE IF NOT EXISTS clan (k TEXT PRIMARY KEY, name TEXT NOT NULL, del INTEGER DEFAULT 0, t INTEGER)').run();
   ready = true;
+}
+
+// 혈맹원 명단: GitHub의 기본 명단 + 서버에서 추가한 이름 - 서버에서 뺀 이름
+const clanKey = n => String(n).trim().toLowerCase();
+async function clanList(env) {
+  let base = [];
+  try {
+    const cr = await fetch('https://raw.githubusercontent.com/qsejinp/LU4-Tools/main/clan_members.txt', { cf: { cacheTtl: 300 } });
+    if (cr.ok) base = (await cr.text()).split(/\r?\n/).map(x => x.replace(/^\uFEFF/, '').trim()).filter(x => /^[A-Za-z0-9_]{2,24}$/.test(x));
+  } catch (e) { /* 못 받으면 서버에 추가한 이름만 */ }
+  const ed = (await env.DB.prepare('SELECT k, name, del, t FROM clan ORDER BY t').all()).results || [];
+  const m = new Map(); for (const n of base) m.set(clanKey(n), n);
+  for (const e of ed) { if (e.del) m.delete(e.k); else m.set(e.k, e.name); }
+  return { list: [...m.values()], base: base.length, edits: ed.map(e => ({ name: e.name, del: e.del ? 1 : 0, t: e.t })) };
 }
 
 // 개인 상점 글자(Private Store - Sell 등)를 이름으로 잘못 읽은 것
@@ -85,6 +101,19 @@ export default {
       return new Response('ok', { headers: { 'cache-control': 'no-store' } });
     }
     // 내 PC 합치기 표시/해제 (비밀키 필요): /mine?key=…&id=…&on=1 | 0 | clear(모두 풀기)
+    // 혈맹원 명단(누구나 받을 수 있음: 이름만 있음). 채팅번역이 10분마다 받아 감
+    if (url.pathname === '/clan') {
+      const c = await clanList(env);
+      return new Response(c.list.join('\n') + '\n', { headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } });
+    }
+    // 혈맹원 추가·삭제(비밀키 필요): /clanset?key=…&n=이름&on=1(추가) | 0(삭제) | clear(고친 기록 지움 = 기본 명단대로)
+    if (url.pathname === '/clanset') {
+      const n = (url.searchParams.get('n') || '').trim(), on = url.searchParams.get('on');
+      if (!env.VIEW_KEY || url.searchParams.get('key') !== env.VIEW_KEY || !/^[A-Za-z0-9_]{2,24}$/.test(n)) return new Response('no', { status: 403 });
+      if (on === 'clear') await env.DB.prepare('DELETE FROM clan WHERE k = ?1').bind(clanKey(n)).run();
+      else await env.DB.prepare('INSERT OR REPLACE INTO clan (k, name, del, t) VALUES (?1, ?2, ?3, ?4)').bind(clanKey(n), n, on === '0' ? 1 : 0, now).run();
+      return new Response('ok', { headers: { 'cache-control': 'no-store' } });
+    }
     if (url.pathname === '/mine') {
       const id = url.searchParams.get('id') || '', on = url.searchParams.get('on');
       if (!env.VIEW_KEY || url.searchParams.get('key') !== env.VIEW_KEY || !/^[a-f0-9]{16,40}$/.test(id)) return new Response('no', { status: 403 });
@@ -240,6 +269,7 @@ export default {
         return { id: u.id, name: cur.join(', ') || '(이름 확인 전)', on: cur, past: (hist[u.id] || []).filter(x => !low.has(x.toLowerCase())).slice(0, 8),
           chars: (chars[u.id] || []).slice(0, 9), vers: verOf[u.id] || {}, pd: pdOf[u.id] || '', net: u.net || '', since: (seen[u.id] || {}).since || 0, today: day[u.id] || 0, total: (tot[u.id] || {}).t || 0, apps: String(u.apps || '').split(',').filter(a => a in APPS), ago: now - u.last, blocked: bset.has(u.id) };
       });
+      if (!readOnly) { const cl = await clanList(env); data.clan = cl.list; data.clanEdits = cl.edits; }
       data.blocked = bl.map(b => ({ id: b.id, name: b.name || '(이름 확인 전)' }));
       // 내 PC 합치기: 표시한 PC가 2대 이상이면 통계·현황에서 한 줄로(시간은 더하고, 접속일은 겹치는 날을 한 번만 셈)
       const mineIds = (await q('SELECT id FROM mine')).map(r => r.id);
@@ -274,8 +304,7 @@ export default {
     if (data.stats) {
       let clan = new Set();
       try {
-        const cr = await fetch('https://raw.githubusercontent.com/qsejinp/LU4-Tools/main/clan_members.txt', { cf: { cacheTtl: 600 } });
-        if (cr.ok) for (const ln of (await cr.text()).split(/\r?\n/)) { const t = ln.replace(/^﻿/, '').trim(); if (t && !t.startsWith('#')) clan.add(t.toLowerCase().replace(/[il1|]/g, 'l').replace(/0/g, 'o')); }
+for (const t of (await clanList(env)).list) clan.add(t.toLowerCase().replace(/[il1|]/g, 'l').replace(/0/g, 'o'));
       } catch (e) { /* 명단을 못 받으면 모두 같은 색 */ }
       const isClan = n => clan.has(String(n).toLowerCase().replace(/[il1|]/g, 'l').replace(/0/g, 'o'));
       const fmt = s => { let m = Math.floor(s / 60); if (m < 1) return '1분 미만'; if (m < 60) return m + '분'; let h = Math.floor(m / 60); m %= 60; if (h < 24) return h + '시간' + (m ? ' ' + m + '분' : ''); const d = Math.floor(h / 24); h %= 24; return d + '일' + (h ? ' ' + h + '시간' : ''); };
