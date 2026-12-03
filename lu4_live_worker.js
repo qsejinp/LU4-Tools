@@ -317,18 +317,19 @@ for (const t of (await clanList(env)).list) clan.add(t.toLowerCase().replace(/[i
         const rank = !all.length ? 2 : (!clan.size || all.some(isClan)) ? 0 : 1;
         return { nets: (r.nets && r.nets.length) ? r.nets : (r.net ? [r.net] : []), rep: rep || '(이름 확인 전)', others: others.join(', '), rank, today: r.today, total: r.total, days: r.days, last: r.live ? 9e15 : r.last, live: r.live, lastTxt: r.live ? '지금' : (r.last ? kst(r.last) : '-') };
       }).sort((a, b) => a.rank - b.rank || b.total - a.total || a.rep.localeCompare(b.rep));
+      // houseNo: '같은 집' 칸은 집1 컴1, 집1 컴2 … 로 보여 줌
       // 같은 집(같은 공유기) PC 묶기: 2대 이상인 집에 번호를 주고, 기본 순서에서 같은 집끼리 붙여서 보여 줌
       const hk = {}, hmem = [];
       for (const r of recs) { let g = -1; for (const n of r.nets) if (n in hk) { g = hk[n]; break; } if (g < 0) { g = hmem.length; hmem.push([]); } for (const n of r.nets) hk[n] = g; r.g = r.nets.length ? g : -1; if (r.g >= 0) hmem[g].push(r); }
       let hn = 0; const hno = {};
       const ordered = [], done = new Set();
       for (const r of recs) { if (done.has(r)) continue; const grp = (r.g >= 0 && hmem[r.g].length >= 2) ? hmem[r.g] : [r]; if (grp.length >= 2) hno[r.g] = ++hn; for (const m of grp) { done.add(m); ordered.push(m); } }
-      for (const r of ordered) { const n = (r.g >= 0 && hno[r.g]) || 0; r.house = n; r.houseTxt = n ? '집' + n + ' · ' + hmem[r.g].length + '컴' : ''; }
+      for (const r of ordered) { const n = (r.g >= 0 && hno[r.g]) || 0; r.house = n; r.houseTxt = n ? '집' + n + ' 컴' + (hmem[r.g].indexOf(r) + 1) : ''; }
       recs.length = 0; for (const r of ordered) recs.push(r);
       // 이름마다 색을 따로: 혈원 흰색, 비혈원 주황색(명단을 못 받았으면 모두 흰색), 이름 확인 전은 흐리게
       const nm = t => String(t || '').split(', ').filter(x => x).map(x => `<span class="${x === '(이름 확인 전)' ? 'nx' : (!clan.size || isClan(x)) ? 'nc' : 'no'}">${esc(x)}</span>`).join('<span class="nx">, </span>');
       const sumT = recs.reduce((x, r) => x + r.total, 0), sumD = recs.reduce((x, r) => x + r.today, 0);
-      const trs = recs.map((r, i) => `<tr class="r${r.rank}" data-v="${i + 1}|${esc(r.rep.toLowerCase())}|${esc(r.others.toLowerCase())}|${r.today}|${r.total}|${r.days}|${r.last}|${r.house || 9999}"><td>${i + 1}</td><td class="l">${r.live ? '<span class="on">●</span> ' : ''}${nm(r.rep)}</td><td class="l o">${nm(r.others)}</td><td>${r.today > 0 ? fmt(r.today) : '-'}</td><td>${fmt(r.total)}</td><td>${r.days}일</td><td>${r.lastTxt}</td><td class="hs h${r.house % 6}">${r.houseTxt}</td></tr>`).join('');
+      const trs = recs.map((r, i) => `<tr class="r${r.rank}" data-v="${i + 1}|${esc(r.rep.toLowerCase())}|${esc(r.others.toLowerCase())}|${r.today}|${r.total}|${r.days}|${r.last}|${r.house ? r.house * 100 + hmem[r.g].indexOf(r) : 999999}"><td>${i + 1}</td><td class="l">${r.live ? '<span class="on">●</span> ' : ''}${nm(r.rep)}</td><td class="l o">${nm(r.others)}</td><td>${r.today > 0 ? fmt(r.today) : '-'}</td><td>${fmt(r.total)}</td><td>${r.days}일</td><td>${r.lastTxt}</td><td class="hs h${r.house % 6}">${r.houseTxt}</td></tr>`).join('');
       statHtml = `<h1 style="margin-top:28px">사용 통계</h1>
 <p class="sub">기록 시작 ${data.stats.from ? kst(data.stats.from).slice(0, 5) : '-'} · PC ${recs.length}대 · 오늘 합계 ${fmt(sumD)} · 전체 합계 ${fmt(sumT)}<br>이름 색: 흰색 = 혈원, 주황색 = 비혈원 · <span class="on">●</span> = 지금 접속 중 · 같은 집 = 같은 공유기를 쓰는 PC 묶음 · 칸 제목을 누르면 정렬 (NO = 기본 순서)</p>
 <div class="sc"><table id="st"><thead><tr><th>NO</th><th>대표 아이디</th><th>다른 캐릭터</th><th>오늘</th><th>전체</th><th>접속일</th><th>마지막 접속</th><th>같은 집</th></tr></thead><tbody>${trs}</tbody></table></div>
