@@ -312,7 +312,10 @@ for (const t of (await clanList(env)).list) clan.add(t.toLowerCase().replace(/[i
       const recs = data.stats.rows.map(r => {
         const cs = (r.chars || []).filter(c => c && c.n);
         let rep = (r.on || []).join(', '), others = (r.past || []);
-        if (cs.length && cs[0].s > 0) { rep = cs[0].n; others = cs.slice(1).map(c => c.n); }
+        // liveRep: 지금 접속 중이면 대표 = 지금 하고 있는 캐릭터(현황 창과 같게). 접속 중이 아니면 가장 오래 쓴 캐릭터
+        const onNow = (r.live && (r.on || []).length) ? r.on : null;
+        if (onNow) { const lo = new Set(onNow.map(x => String(x).toLowerCase())); rep = onNow.join(', '); others = [...new Set([...cs.map(c => c.n), ...(r.past || [])])].filter(x => !lo.has(String(x).toLowerCase())); }
+        else if (cs.length && cs[0].s > 0) { rep = cs[0].n; others = cs.slice(1).map(c => c.n); }
         const all = [...(r.on || []), ...(r.past || []), ...cs.map(c => c.n)];
         const rank = !all.length ? 2 : (!clan.size || all.some(isClan)) ? 0 : 1;
         return { nets: (r.nets && r.nets.length) ? r.nets : (r.net ? [r.net] : []), rep: rep || '(이름 확인 전)', others: others.join(', '), rank, today: r.today, total: r.total, days: r.days, last: r.live ? 9e15 : r.last, live: r.live, lastTxt: r.live ? '지금' : (r.last ? kst(r.last) : '-') };
