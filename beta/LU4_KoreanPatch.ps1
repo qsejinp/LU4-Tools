@@ -3,7 +3,7 @@
 #  -Bc    : 방송용 아이콘으로 켠 경우. 대미지 표시·지도·피로시스템 변경을 뺀 패치를 넣음
 #  -Watch : 윈도우 시작 때 뒤에서 켜 두는 모드. LU4 게임이 실행 중일 때만 사용 현황 신호를 보내고, 패치가 지워졌으면 알려 줌
 param([switch]$Watch, [switch]$Bc)
-$Ver = '20261130.1830'
+$Ver = '20261205.1630'
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -257,6 +257,8 @@ function Send-Live($root) {
     try { if (Get-Command Prune-Names -ErrorAction SilentlyContinue) { Prune-Names } } catch {}
     # 확실한 이름(둘째 줄이 'sure')만 보냄. 없으면 x=1 로 '이름 확인 전'임을 알림
     $nm = ''; try { $nf = Join-Path $Data 'char_name.txt'; if (Test-Path $nf) { $nl2 = @(Get-Content $nf -TotalCount 2 -Encoding UTF8); if ($nl2.Count -ge 2 -and ([string]$nl2[1]).Trim() -eq 'sure') { $nm = ([string]$nl2[0]).Trim() }; if ($nm -notmatch '^[A-Za-z0-9_]{2,24}$' -or $nm -match '(?i)privat|store|packag|^(sell|buy|sale)$') { $nm = '' } } } catch {}
+    # 뒤에서 기다리는 프로그램은 켜질 때 읽은 패치 내용 버전을 계속 들고 있어서, 다른 창에서 새 패치를 넣어도 예전 버전을 알림(pverFresh) -> 보낼 때마다 파일에서 다시 읽음
+    try { if (Test-Path $CfgPath) { $j9 = Get-Content $CfgPath -Raw -Encoding UTF8 | ConvertFrom-Json; if ($j9.pver) { $cfg.pver = [string]$j9.pver } } } catch {}
     $wc = New-Object System.Net.WebClient
     try { [void]$wc.DownloadString(($LiveUrl + '?id=' + $id + '&app=patch&v=' + $Ver + '&g=' + $gv + '&pg=' + [int]$script:PG + $(if ($cfg.pver -match '^[0-9A-Za-z.\-]{1,24}$') { '&pd=' + $cfg.pver } else { '' }) + '&n=' + [Uri]::EscapeDataString($nm) + $(if (-not $nm -and @($script:AllNames).Count -lt 1) { '&x=1' } else { '' }) + $(if (Get-HomeKey) { '&h=' + (Get-HomeKey) } else { '' }) + $(if (@($script:AllNames).Count -gt 1) { '&ns=' + [Uri]::EscapeDataString((@($script:AllNames | Select-Object -First 4) -join ',')) } else { '' }) + '&t=' + [DateTime]::UtcNow.Ticks)) } finally { $wc.Dispose() }
   } catch {}
