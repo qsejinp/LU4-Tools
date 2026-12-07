@@ -138,7 +138,7 @@ function shareBox(rows) {
     }
   }
   inner.push({ type: 14, divider: true, spacing: 2 });
-  inner.push({ type: 10, content: '-# 쓰기 전에 초록 [사용하기]를 누르세요. 다 쓰면 빨간 [사용중]을 눌러 풀어 주세요.' });
+  inner.push({ type: 10, content: '-# 쓰기 전에 초록 [사용하기]를 누르세요. 다 쓰면 빨간 [사용중]을 눌러 풀어 주세요. (본인만 풀 수 있어요)' });
   return { flags: 32768, components: [{ type: 17, accent_color: used ? 0xE67E22 : 0x2ECC71, components: inner }], allowed_mentions: { parse: [] } };
 }
 // 구성 요소 수(한 글에 40개까지)
@@ -183,10 +183,15 @@ async function discordHandle(req, env, now) {
   await db.prepare('CREATE TABLE IF NOT EXISTS share (k TEXT PRIMARY KEY, name TEXT NOT NULL, job TEXT, lv INTEGER, ord INTEGER, by TEXT, byid TEXT, t INTEGER)').run();
   if (i.type === 3) {   // 버튼 누름
     const k = String((i.data && i.data.custom_id) || '').replace(/^sh:/, '');
-    const row = await db.prepare('SELECT k, by FROM share WHERE k = ?1').bind(k).first();
+    const row = await db.prepare('SELECT k, by, byid FROM share WHERE k = ?1').bind(k).first();
     if (row) {
       const w = dWho(i);
-      if (row.by) await db.prepare('UPDATE share SET by = NULL, byid = NULL, t = NULL WHERE k = ?1').bind(k).run();
+      if (row.by) {
+        // ownerOnly: 쓰는 중인 캐릭터는 [사용하기]를 누른 본인만 풀 수 있음. 서버 관리 권한이 있는 사람은 대신 풀 수 있음(끄는 걸 잊었을 때)
+        let admin = false; try { admin = (BigInt((i.member && i.member.permissions) || '0') & 0x20n) !== 0n; } catch (e) { /* 권한 값 없음 */ }
+        if (row.byid && row.byid !== w.id && !admin) return dJson({ type: 4, data: { content: `지금 **${mdSafe(row.by)}** 님이 사용 중이에요. 쓰는 사람 본인만 풀 수 있어요.`, flags: 64, allowed_mentions: { parse: [] } } });
+        await db.prepare('UPDATE share SET by = NULL, byid = NULL, t = NULL WHERE k = ?1').bind(k).run();
+      }
       else await db.prepare('UPDATE share SET by = ?2, byid = ?3, t = ?4 WHERE k = ?1').bind(k, w.name, w.id, now).run();
     }
     // 버튼이 달린 글이 상자 모양(V2)이면 상자로, 예전 글이면 예전 모양 그대로 고쳐 씀(한 번 V2가 아닌 글은 V2로 못 바꿈)
@@ -249,7 +254,7 @@ export default {
     if (url.pathname === '/discord-check') {
       const a = dEnv(env, 'DISCORD_APP_ID'), k = dEnv(env, 'DISCORD_PUBLIC_KEY'), t = dEnv(env, 'DISCORD_BOT_TOKEN');
       const line = (n, v, ok, hint) => n + ': ' + (v ? (ok ? '정상 (' + v.length + '자)' : '모양이 이상해요 (' + v.length + '자) → ' + hint) : '없음 → Cloudflare Settings > Variables and Secrets 에 이 이름으로 넣어 주세요');
-      const txt = ['새 코드: 올라가 있음 (분류 상자 판 3)',
+      const txt = ['새 코드: 올라가 있음 (분류 상자 판 4)',
         line('DISCORD_APP_ID', a, /^\d{17,20}$/.test(a), '숫자 17~20자리여야 해요 (General Information 의 Application ID)'),
         line('DISCORD_PUBLIC_KEY', k, /^[0-9a-f]{64}$/i.test(k), '영문·숫자 64자여야 해요 (General Information 의 Public Key)'),
         line('DISCORD_BOT_TOKEN', t, t.length >= 50 && t.split('.').length === 3, '점(.)으로 나뉜 세 부분의 긴 글자여야 해요 (Bot 메뉴의 Token)')].join('\n');
