@@ -117,23 +117,23 @@ function shareMsg(rows) {
     const info = [r.job, r.lv ? 'Lv.' + r.lv : ''].filter(Boolean).map(mdSafe).join(' · ') || '-';
     return {
       name: (r.by ? '🔴 ' : '🟢 ') + mdSafe(r.name),
-      value: info + '\n' + (r.by ? `**${mdSafe(r.by)}** 사용 중\n<t:${r.t}:R>` : '비어 있음'),
+      value: info + '\n' + (r.by ? `**사용중** · ${mdSafe(r.by)}\n<t:${r.t}:R>` : '비어 있음'),
       inline: true
     };
   });
   const comps = [];
   rows.slice(0, 25).forEach((r, i) => {
     if (i % 4 === 0) comps.push({ type: 1, components: [] });
-    comps[comps.length - 1].components.push({ type: 2, style: r.by ? 4 : 3, label: (r.name + (r.by ? ' 반납' : ' 사용')).slice(0, 80), custom_id: 'sh:' + r.k });
+    comps[comps.length - 1].components.push({ type: 2, style: r.by ? 4 : 3, label: (r.name + (r.by ? ' 사용중' : ' 사용하기')).slice(0, 80), custom_id: 'sh:' + r.k });
   });
   return {
     content: '',
     embeds: [{
       title: '공유 캐릭터 현황',
-      description: rows.length ? `전체 ${rows.length} · 사용 중 ${used} · 비어 있음 ${rows.length - used}` : '등록된 캐릭터가 없어요.',
+      description: rows.length ? `전체 ${rows.length} · 사용중 ${used} · 비어 있음 ${rows.length - used}` : '등록된 캐릭터가 없어요.',
       color: used ? 0xE67E22 : 0x2ECC71,
       fields,
-      footer: { text: '쓰기 전에 [사용], 다 쓰면 [반납]을 눌러 주세요' }
+      footer: { text: '쓰기 전에 초록 [사용하기]를 누르세요. 다 쓰면 빨간 [사용중]을 눌러 풀어 주세요.' }
     }],
     components: comps, allowed_mentions: { parse: [] }
   };
@@ -212,7 +212,7 @@ export default {
     if (url.pathname === '/discord-check') {
       const a = dEnv(env, 'DISCORD_APP_ID'), k = dEnv(env, 'DISCORD_PUBLIC_KEY'), t = dEnv(env, 'DISCORD_BOT_TOKEN');
       const line = (n, v, ok, hint) => n + ': ' + (v ? (ok ? '정상 (' + v.length + '자)' : '모양이 이상해요 (' + v.length + '자) → ' + hint) : '없음 → Cloudflare Settings > Variables and Secrets 에 이 이름으로 넣어 주세요');
-      const txt = ['새 코드: 올라가 있음 (카드 모양 판)',
+      const txt = ['새 코드: 올라가 있음 (카드 모양 판 2)',
         line('DISCORD_APP_ID', a, /^\d{17,20}$/.test(a), '숫자 17~20자리여야 해요 (General Information 의 Application ID)'),
         line('DISCORD_PUBLIC_KEY', k, /^[0-9a-f]{64}$/i.test(k), '영문·숫자 64자여야 해요 (General Information 의 Public Key)'),
         line('DISCORD_BOT_TOKEN', t, t.length >= 50 && t.split('.').length === 3, '점(.)으로 나뉜 세 부분의 긴 글자여야 해요 (Bot 메뉴의 Token)')].join('\n');
