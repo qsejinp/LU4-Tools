@@ -135,6 +135,7 @@ async function discordHandle(req, env, now) {
   let i; try { i = JSON.parse(body); } catch (e) { return new Response('bad', { status: 400 }); }
   if (i.type === 1) return dJson({ type: 1 });
   const db = env.DB;
+  await db.prepare('CREATE TABLE IF NOT EXISTS share (k TEXT PRIMARY KEY, name TEXT NOT NULL, job TEXT, lv INTEGER, ord INTEGER, by TEXT, byid TEXT, t INTEGER)').run();
   if (i.type === 3) {   // 버튼 누름
     const k = String((i.data && i.data.custom_id) || '').replace(/^sh:/, '');
     const row = await db.prepare('SELECT k, by FROM share WHERE k = ?1').bind(k).first();
@@ -191,15 +192,16 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     const now = Math.floor(Date.now() / 1000);
+    // 디스코드 공유 캐릭터 현황판: 버튼·명령은 디스코드가 서명해서 보냄(다른 곳에서 온 요청은 거절).
+    // 디스코드는 3초 안에 답을 받아야 해서, 표를 여러 개 만드는 init 보다 먼저 처리함(fastDiscord)
+    if (url.pathname === '/discord' && req.method === 'POST') return discordHandle(req, env, now);
     await init(env.DB);
 
-    // 디스코드 공유 캐릭터 현황판: 버튼·명령은 디스코드가 서명해서 보냄(다른 곳에서 온 요청은 거절)
-    if (url.pathname === '/discord' && req.method === 'POST') return discordHandle(req, env, now);
     // 설정 점검: 값 자체는 보여 주지 않고 '있는지'와 길이·모양만 알려 줌
     if (url.pathname === '/discord-check') {
       const a = dEnv(env, 'DISCORD_APP_ID'), k = dEnv(env, 'DISCORD_PUBLIC_KEY'), t = dEnv(env, 'DISCORD_BOT_TOKEN');
       const line = (n, v, ok, hint) => n + ': ' + (v ? (ok ? '정상 (' + v.length + '자)' : '모양이 이상해요 (' + v.length + '자) → ' + hint) : '없음 → Cloudflare Settings > Variables and Secrets 에 이 이름으로 넣어 주세요');
-      const txt = ['새 코드: 올라가 있음',
+      const txt = ['새 코드: 올라가 있음 (빠른 응답 판)',
         line('DISCORD_APP_ID', a, /^\d{17,20}$/.test(a), '숫자 17~20자리여야 해요 (General Information 의 Application ID)'),
         line('DISCORD_PUBLIC_KEY', k, /^[0-9a-f]{64}$/i.test(k), '영문·숫자 64자여야 해요 (General Information 의 Public Key)'),
         line('DISCORD_BOT_TOKEN', t, t.length >= 50 && t.split('.').length === 3, '점(.)으로 나뉜 세 부분의 긴 글자여야 해요 (Bot 메뉴의 Token)')].join('\n');
