@@ -103,7 +103,7 @@ async function discordOk(req, body, pub) {
 // 분류(grp): 버퍼 / 가무 / 기타. 따로 정하지 않으면 직업 이름으로 정함
 const SHARE_GRP = { '워크': '버퍼', '도미': '버퍼', '오버': '버퍼', '프로핏': '버퍼', '프로': '버퍼', '비숍': '버퍼', '엘더': '버퍼', '실엘': '버퍼', '블댄': '가무', '소싱': '가무' };
 // 묶음 제목 옆에 붙는 설명
-const SHARE_NOTE = { '가무': '여기섭은 블댄 소싱 동일합니다' };
+const SHARE_NOTE = { '가무': '블댄 소싱 가무 동일합니다' };
 const grpOf = r => (r.grp && String(r.grp).trim()) || SHARE_GRP[String(r.job || '').trim()] || '기타';
 async function shareRows(db) {
   try { await db.prepare('ALTER TABLE share ADD COLUMN grp TEXT').run(); } catch (e) { /* 이미 있음 */ }
@@ -257,7 +257,7 @@ export default {
     if (url.pathname === '/discord-check') {
       const a = dEnv(env, 'DISCORD_APP_ID'), k = dEnv(env, 'DISCORD_PUBLIC_KEY'), t = dEnv(env, 'DISCORD_BOT_TOKEN');
       const line = (n, v, ok, hint) => n + ': ' + (v ? (ok ? '정상 (' + v.length + '자)' : '모양이 이상해요 (' + v.length + '자) → ' + hint) : '없음 → Cloudflare Settings > Variables and Secrets 에 이 이름으로 넣어 주세요');
-      const txt = ['새 코드: 올라가 있음 (분류 상자 판 7)',
+      const txt = ['새 코드: 올라가 있음 (분류 상자 판 8)',
         line('DISCORD_APP_ID', a, /^\d{17,20}$/.test(a), '숫자 17~20자리여야 해요 (General Information 의 Application ID)'),
         line('DISCORD_PUBLIC_KEY', k, /^[0-9a-f]{64}$/i.test(k), '영문·숫자 64자여야 해요 (General Information 의 Public Key)'),
         line('DISCORD_BOT_TOKEN', t, t.length >= 50 && t.split('.').length === 3, '점(.)으로 나뉜 세 부분의 긴 글자여야 해요 (Bot 메뉴의 Token)')].join('\n');
