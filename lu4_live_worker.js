@@ -131,8 +131,9 @@ function shareBox(rows) {
   for (const [g, list] of shareGroups(rows)) {
     inner.push({ type: 14, divider: true, spacing: 2 });
     inner.push({ type: 10, content: `### ${mdSafe(g)}` });
-    inner.push({ type: 10, content: list.map(r => `${r.by ? '🔴' : '🟢'} **${tag(r)}**${r.lv ? ' · Lv.' + r.lv : ''} — ${r.by ? `사용중 · ${mdSafe(r.by)} · <t:${r.t}:R>` : '비어 있음'}`).join('\n') });
-    inner.push({ type: 14, divider: false, spacing: 1 });
+    // 캐릭터마다 글 조각을 따로 둬서 줄 사이가 벌어지게 하고, 버튼 위에는 큰 여백을 둠
+    for (const r of list) inner.push({ type: 10, content: `${r.by ? '🔴' : '🟢'} **${tag(r)}**${r.lv ? ' · Lv.' + r.lv : ''} — ${r.by ? `사용중 · ${mdSafe(r.by)} · <t:${r.t}:R>` : '비어 있음'}` });
+    inner.push({ type: 14, divider: false, spacing: 2 });
     for (let x = 0; x < list.length; x += 4) {
       inner.push({ type: 1, components: list.slice(x, x + 4).map(r => ({ type: 2, style: r.by ? 4 : 3, label: (tag(r) + (r.by ? ' 사용중' : ' 사용하기')).slice(0, 80), custom_id: 'sh:' + r.k })) });
     }
@@ -254,7 +255,7 @@ export default {
     if (url.pathname === '/discord-check') {
       const a = dEnv(env, 'DISCORD_APP_ID'), k = dEnv(env, 'DISCORD_PUBLIC_KEY'), t = dEnv(env, 'DISCORD_BOT_TOKEN');
       const line = (n, v, ok, hint) => n + ': ' + (v ? (ok ? '정상 (' + v.length + '자)' : '모양이 이상해요 (' + v.length + '자) → ' + hint) : '없음 → Cloudflare Settings > Variables and Secrets 에 이 이름으로 넣어 주세요');
-      const txt = ['새 코드: 올라가 있음 (분류 상자 판 4)',
+      const txt = ['새 코드: 올라가 있음 (분류 상자 판 5)',
         line('DISCORD_APP_ID', a, /^\d{17,20}$/.test(a), '숫자 17~20자리여야 해요 (General Information 의 Application ID)'),
         line('DISCORD_PUBLIC_KEY', k, /^[0-9a-f]{64}$/i.test(k), '영문·숫자 64자여야 해요 (General Information 의 Public Key)'),
         line('DISCORD_BOT_TOKEN', t, t.length >= 50 && t.split('.').length === 3, '점(.)으로 나뉜 세 부분의 긴 글자여야 해요 (Bot 메뉴의 Token)')].join('\n');
