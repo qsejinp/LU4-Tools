@@ -144,6 +144,25 @@ function shareBox(rows) {
   inner.push({ type: 10, content: '-# 쓰기 전에 초록 [사용하기]를 누르세요. 다 쓰면 빨간 [사용중]을 눌러 풀어 주세요. (본인만 풀 수 있어요)' });
   return { flags: 32768, components: [{ type: 17, accent_color: used ? 0xE67E22 : 0x2ECC71, components: inner }], allowed_mentions: { parse: [] } };
 }
+const SHARE_LOG_SQL = 'CREATE TABLE IF NOT EXISTS share_log (id INTEGER PRIMARY KEY AUTOINCREMENT, k TEXT, name TEXT, job TEXT, by TEXT, byid TEXT, t0 INTEGER, t1 INTEGER, forced INTEGER)';
+const durKo = sec => { const m = Math.max(1, Math.round(sec / 60)), h = Math.floor(m / 60); return h ? `${h}시간${m % 60 ? ' ' + (m % 60) + '분' : ''}` : `${m}분`; };
+// 사용현황: 최근 N일 동안 캐릭터별·사람별 사용 횟수와 시간, 최근 기록, 지금 쓰는 중인 것
+async function shareStats(db, days, now) {
+  await db.prepare(SHARE_LOG_SQL).run();
+  const since = now - days * 86400;
+  const logs = (await db.prepare('SELECT k, name, job, by, t0, t1, forced FROM share_log WHERE t1 >= ?1 ORDER BY t1 DESC LIMIT 500').bind(since).all()).results || [];
+  const rows = await shareRows(db);
+  const tagOf = r => r.job ? `${mdSafe(r.job)}(${mdSafe(r.name)})` : mdSafe(r.name);
+  const sum = keyFn => { const m = new Map(); for (const l of logs) { const k = keyFn(l), o = m.get(k) || { n: 0, s: 0 }; o.n++; o.s += Math.max(0, l.t1 - Math.max(l.t0, since)); m.set(k, o); } return [...m].sort((a, b) => b[1].s - a[1].s); };
+  const out = [`**공유판 사용현황 · 최근 ${days}일**`];
+  const live = rows.filter(r => r.by);
+  out.push('', '__지금 사용중__', ...(live.length ? live.map(r => `🔴 ${tagOf(r)} · ${mdSafe(r.by)} · <t:${r.t}:R>`) : ['없음']));
+  if (!logs.length) { out.push('', '아직 끝난 사용 기록이 없어요. 기록은 [사용중]을 눌러 풀 때 남아요.'); return out.join('\n'); }
+  out.push('', '__캐릭터별__', ...sum(tagOf).map(([k, o]) => `${k} · ${o.n}회 · ${durKo(o.s)}`));
+  out.push('', '__사람별__', ...sum(l => mdSafe(l.by)).slice(0, 15).map(([k, o]) => `${k} · ${o.n}회 · ${durKo(o.s)}`));
+  out.push('', '__최근 기록__', ...logs.slice(0, 10).map(l => `<t:${l.t0}:d> <t:${l.t0}:t>~<t:${l.t1}:t> · ${tagOf(l)} · ${mdSafe(l.by)} · ${durKo(l.t1 - l.t0)}${l.forced ? ' (관리자가 풂)' : ''}`));
+  return out.join('\n').slice(0, 1900);
+}
 // 구성 요소 수(한 글에 40개까지)
 const compCount = c => 1 + ((c.components || []).reduce((n, x) => n + compCount(x), 0)) + (c.accessory ? 1 : 0);
 function shareMsg(rows, box) {
@@ -186,7 +205,7 @@ async function discordHandle(req, env, now) {
   await db.prepare('CREATE TABLE IF NOT EXISTS share (k TEXT PRIMARY KEY, name TEXT NOT NULL, job TEXT, lv INTEGER, ord INTEGER, by TEXT, byid TEXT, t INTEGER)').run();
   if (i.type === 3) {   // 버튼 누름
     const k = String((i.data && i.data.custom_id) || '').replace(/^sh:/, '');
-    const row = await db.prepare('SELECT k, by, byid FROM share WHERE k = ?1').bind(k).first();
+    const row = await db.prepare('SELECT k, name, job, by, byid, t FROM share WHERE k = ?1').bind(k).first();
     if (row) {
       const w = dWho(i);
       if (row.by) {
@@ -194,6 +213,10 @@ async function discordHandle(req, env, now) {
         let admin = false; try { admin = (BigInt((i.member && i.member.permissions) || '0') & 0x20n) !== 0n; } catch (e) { /* 권한 값 없음 */ }
         if (row.byid && row.byid !== w.id && !admin) return dJson({ type: 4, data: { content: `지금 **${mdSafe(row.by)}** 님이 사용 중이에요. 쓰는 사람 본인만 풀 수 있어요.`, flags: 64, allowed_mentions: { parse: [] } } });
         await db.prepare('UPDATE share SET by = NULL, byid = NULL, t = NULL WHERE k = ?1').bind(k).run();
+        // shareLog: 다 쓴 기록을 남김(누가 어떤 캐릭터를 언제부터 언제까지). /공유판 사용현황 에서 봄
+        await db.prepare(SHARE_LOG_SQL).run();
+        await db.prepare('INSERT INTO share_log (k, name, job, by, byid, t0, t1, forced) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)')
+          .bind(k, row.name, row.job || '', row.by, row.byid || '', row.t || now, now, (row.byid && row.byid !== w.id) ? 1 : 0).run();
       }
       else await db.prepare('UPDATE share SET by = ?2, byid = ?3, t = ?4 WHERE k = ?1').bind(k, w.name, w.id, now).run();
     }
@@ -213,6 +236,10 @@ async function discordHandle(req, env, now) {
       await db.prepare('INSERT INTO share (k, name, job, lv, ord, grp) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(k) DO UPDATE SET name = ?2, job = ?3, lv = ?4, grp = ?6')
         .bind(n.toLowerCase(), n, String(opt['직업'] || '').slice(0, 16), parseInt(opt['레벨'] || 0, 10) || 0, (mx.m == null ? 0 : mx.m + 1), String(opt['분류'] || '').trim().slice(0, 12) || null).run();
       return eph(`'${mdSafe(n)}' 을(를) 넣었어요. 현황판 글의 버튼을 아무거나 한 번 누르면 목록이 새로 그려져요. (새 글이 필요하면 /공유판 보기)`);
+    }
+    if (sub.name === '사용현황') {
+      const days = Math.min(90, Math.max(1, parseInt(opt['일수'] || 7, 10) || 7));
+      return dJson({ type: 4, data: { content: await shareStats(db, days, now), flags: opt['공개'] ? 0 : 64, allowed_mentions: { parse: [] } } });
     }
     if (sub.name === '삭제') {
       const n = String(opt['이름'] || '').trim().toLowerCase();
@@ -235,6 +262,9 @@ async function discordSetup(env) {
         { type: 3, name: '직업', description: '직업', required: false },
         { type: 4, name: '레벨', description: '레벨', required: false },
         { type: 3, name: '분류', description: '버퍼 / 가무 등 묶음 이름 (비우면 직업으로 정함)', required: false }] },
+      { type: 1, name: '사용현황', description: '누가 어떤 캐릭터를 얼마나 썼는지 보여 줘요', options: [
+        { type: 4, name: '일수', description: '최근 며칠 (기본 7일, 최대 90일)', required: false },
+        { type: 5, name: '공개', description: '채널에 모두 보이게 올릴지 (기본: 나만 보기)', required: false }] },
       { type: 1, name: '삭제', description: '공유 캐릭터를 빼요', options: [{ type: 3, name: '이름', description: '캐릭터 이름', required: true }] }
     ]
   }];
@@ -257,7 +287,7 @@ export default {
     if (url.pathname === '/discord-check') {
       const a = dEnv(env, 'DISCORD_APP_ID'), k = dEnv(env, 'DISCORD_PUBLIC_KEY'), t = dEnv(env, 'DISCORD_BOT_TOKEN');
       const line = (n, v, ok, hint) => n + ': ' + (v ? (ok ? '정상 (' + v.length + '자)' : '모양이 이상해요 (' + v.length + '자) → ' + hint) : '없음 → Cloudflare Settings > Variables and Secrets 에 이 이름으로 넣어 주세요');
-      const txt = ['새 코드: 올라가 있음 (분류 상자 판 8)',
+      const txt = ['새 코드: 올라가 있음 (사용현황 판)',
         line('DISCORD_APP_ID', a, /^\d{17,20}$/.test(a), '숫자 17~20자리여야 해요 (General Information 의 Application ID)'),
         line('DISCORD_PUBLIC_KEY', k, /^[0-9a-f]{64}$/i.test(k), '영문·숫자 64자여야 해요 (General Information 의 Public Key)'),
         line('DISCORD_BOT_TOKEN', t, t.length >= 50 && t.split('.').length === 3, '점(.)으로 나뉜 세 부분의 긴 글자여야 해요 (Bot 메뉴의 Token)')].join('\n');
