@@ -47,6 +47,8 @@ async function init(db) {
   await db.prepare('CREATE TABLE IF NOT EXISTS clan (k TEXT PRIMARY KEY, name TEXT NOT NULL, del INTEGER DEFAULT 0, t INTEGER)').run();
   // 같은 집 직접 묶기(공유기 값이 다르거나 없는 PC용): id -> 묶음 이름. houseSet
   await db.prepare('CREATE TABLE IF NOT EXISTS house (id TEXT PRIMARY KEY, g TEXT NOT NULL, t INTEGER)').run();
+  // shareBoard: 디스코드 공유 캐릭터 현황판. 이름·직업·레벨과 '누가 언제부터 쓰는지'만 저장(계정 ID/비밀번호는 저장하지 않음)
+  await db.prepare('CREATE TABLE IF NOT EXISTS share (k TEXT PRIMARY KEY, name TEXT NOT NULL, job TEXT, lv INTEGER, ord INTEGER, by TEXT, byid TEXT, t INTEGER)').run();
   ready = true;
 }
 
@@ -81,11 +83,119 @@ async function netCode(req, env) {
 
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 
+// ---- 디스코드 공유 캐릭터 현황판(shareBoard) ----
+const SHARE_SEED = [['oWCo', '워크', 52], ['oUUo', '블댄', 52], ['ZIC', '오버', 62], ['WITH', '소싱', 59]];
+const hexBuf = h => new Uint8Array((h.match(/.{2}/g) || []).map(x => parseInt(x, 16)));
+async function discordOk(req, body, pub) {
+  const sig = req.headers.get('x-signature-ed25519') || '', ts = req.headers.get('x-signature-timestamp') || '';
+  if (!pub || !/^[0-9a-f]{128}$/i.test(sig) || !ts) return false;
+  const data = new TextEncoder().encode(ts + body);
+  for (const alg of [{ name: 'Ed25519' }, { name: 'NODE-ED25519', namedCurve: 'NODE-ED25519' }]) {
+    try {
+      const key = await crypto.subtle.importKey('raw', hexBuf(pub), alg, false, ['verify']);
+      return await crypto.subtle.verify(alg.name, key, hexBuf(sig), data);
+    } catch (e) { /* 다음 방식으로 */ }
+  }
+  return false;
+}
+async function shareRows(db) {
+  let rows = (await db.prepare('SELECT k, name, job, lv, ord, by, byid, t FROM share ORDER BY ord, name').all()).results || [];
+  if (!rows.length) {
+    let i = 0;
+    for (const [n, j, l] of SHARE_SEED) await db.prepare('INSERT OR IGNORE INTO share (k, name, job, lv, ord) VALUES (?1, ?2, ?3, ?4, ?5)').bind(n.toLowerCase(), n, j, l, i++).run();
+    rows = (await db.prepare('SELECT k, name, job, lv, ord, by, byid, t FROM share ORDER BY ord, name').all()).results || [];
+  }
+  return rows;
+}
+const mdSafe = x => String(x || '').replace(/[\\`*_~|<>@#]/g, '').slice(0, 32);
+function shareMsg(rows) {
+  const lines = rows.map(r => {
+    const info = [r.job, r.lv ? 'Lv.' + r.lv : ''].filter(Boolean).join(' ');
+    return r.by
+      ? `🟢 **${mdSafe(r.name)}**${info ? ' (' + mdSafe(info) + ')' : ''} · 사용 중 · **${mdSafe(r.by)}** · <t:${r.t}:t>부터 (<t:${r.t}:R>)`
+      : `⚪ **${mdSafe(r.name)}**${info ? ' (' + mdSafe(info) + ')' : ''} · 비어 있음`;
+  });
+  const comps = [];
+  rows.slice(0, 25).forEach((r, i) => {
+    if (i % 5 === 0) comps.push({ type: 1, components: [] });
+    comps[comps.length - 1].components.push({ type: 2, style: r.by ? 4 : 3, label: (r.name + (r.by ? ' 사용 끝' : ' 사용 시작')).slice(0, 80), custom_id: 'sh:' + r.k });
+  });
+  return {
+    content: '**공유 캐릭터 현황**\n' + (lines.join('\n') || '(등록된 캐릭터가 없어요)') + '\n\n쓰기 전에 **사용 시작**, 다 쓰면 **사용 끝**을 눌러 주세요.',
+    components: comps, allowed_mentions: { parse: [] }
+  };
+}
+const dJson = o => new Response(JSON.stringify(o), { headers: { 'content-type': 'application/json' } });
+const dWho = i => { const m = i.member || {}, u = m.user || i.user || {}; return { name: m.nick || u.global_name || u.username || '누군가', id: String(u.id || '') }; };
+async function discordHandle(req, env, now) {
+  const body = await req.text();
+  if (!(await discordOk(req, body, env.DISCORD_PUBLIC_KEY))) return new Response('bad signature', { status: 401 });
+  let i; try { i = JSON.parse(body); } catch (e) { return new Response('bad', { status: 400 }); }
+  if (i.type === 1) return dJson({ type: 1 });
+  const db = env.DB;
+  if (i.type === 3) {   // 버튼 누름
+    const k = String((i.data && i.data.custom_id) || '').replace(/^sh:/, '');
+    const row = await db.prepare('SELECT k, by FROM share WHERE k = ?1').bind(k).first();
+    if (row) {
+      const w = dWho(i);
+      if (row.by) await db.prepare('UPDATE share SET by = NULL, byid = NULL, t = NULL WHERE k = ?1').bind(k).run();
+      else await db.prepare('UPDATE share SET by = ?2, byid = ?3, t = ?4 WHERE k = ?1').bind(k, w.name, w.id, now).run();
+    }
+    return dJson({ type: 7, data: shareMsg(await shareRows(db)) });
+  }
+  if (i.type === 2) {   // /공유판 명령 (서버 관리 권한이 있는 사람만 보이게 등록함)
+    const sub = ((i.data && i.data.options) || [])[0] || {}, opt = {};
+    for (const o of (sub.options || [])) opt[o.name] = o.value;
+    const eph = t => dJson({ type: 4, data: { content: t, flags: 64 } });
+    if (sub.name === '추가') {
+      const n = String(opt['이름'] || '').trim().slice(0, 24);
+      if (!n) return eph('이름을 적어 주세요.');
+      const mx = (await db.prepare('SELECT MAX(ord) m FROM share').first()) || {};
+      await shareRows(db);
+      await db.prepare('INSERT INTO share (k, name, job, lv, ord) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(k) DO UPDATE SET name = ?2, job = ?3, lv = ?4')
+        .bind(n.toLowerCase(), n, String(opt['직업'] || '').slice(0, 16), parseInt(opt['레벨'] || 0, 10) || 0, (mx.m == null ? 0 : mx.m + 1)).run();
+      return eph(`'${mdSafe(n)}' 을(를) 넣었어요. 현황판 글의 버튼을 아무거나 한 번 누르면 목록이 새로 그려져요. (새 글이 필요하면 /공유판 보기)`);
+    }
+    if (sub.name === '삭제') {
+      const n = String(opt['이름'] || '').trim().toLowerCase();
+      const r = await db.prepare('DELETE FROM share WHERE k = ?1').bind(n).run();
+      return eph(r.meta && r.meta.changes ? '뺐어요. 현황판 글의 버튼을 한 번 누르면 목록이 새로 그려져요.' : '그 이름은 목록에 없어요.');
+    }
+    return dJson({ type: 4, data: shareMsg(await shareRows(db)) });   // 보기: 현황판 글 올리기
+  }
+  return dJson({ type: 4, data: { content: '알 수 없는 요청이에요.', flags: 64 } });
+}
+async function discordSetup(env) {
+  if (!env.DISCORD_APP_ID || !env.DISCORD_BOT_TOKEN) return new Response('DISCORD_APP_ID / DISCORD_BOT_TOKEN 값이 없어요', { status: 500 });
+  const cmd = [{
+    name: '공유판', description: '공유 캐릭터 현황판', default_member_permissions: '32', dm_permission: false,
+    options: [
+      { type: 1, name: '보기', description: '현황판 글을 이 채널에 올려요' },
+      { type: 1, name: '추가', description: '공유 캐릭터를 넣거나 직업·레벨을 고쳐요', options: [
+        { type: 3, name: '이름', description: '캐릭터 이름', required: true },
+        { type: 3, name: '직업', description: '직업', required: false },
+        { type: 4, name: '레벨', description: '레벨', required: false }] },
+      { type: 1, name: '삭제', description: '공유 캐릭터를 빼요', options: [{ type: 3, name: '이름', description: '캐릭터 이름', required: true }] }
+    ]
+  }];
+  const r = await fetch(`https://discord.com/api/v10/applications/${env.DISCORD_APP_ID}/commands`, {
+    method: 'PUT', headers: { 'content-type': 'application/json', authorization: 'Bot ' + env.DISCORD_BOT_TOKEN }, body: JSON.stringify(cmd)
+  });
+  return new Response(r.ok ? '명령을 등록했어요. 디스코드에서 /공유판 보기 를 써 보세요.' : ('등록 실패 ' + r.status + ': ' + (await r.text()).slice(0, 300)), { status: r.ok ? 200 : 500, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     const now = Math.floor(Date.now() / 1000);
     await init(env.DB);
+
+    // 디스코드 공유 캐릭터 현황판: 버튼·명령은 디스코드가 서명해서 보냄(다른 곳에서 온 요청은 거절)
+    if (url.pathname === '/discord' && req.method === 'POST') return discordHandle(req, env, now);
+    if (url.pathname === '/discord-setup') {
+      if (!env.VIEW_KEY || url.searchParams.get('key') !== env.VIEW_KEY) return new Response('no', { status: 403 });
+      return discordSetup(env);
+    }
 
     const isBlocked = async id => !!(await env.DB.prepare('SELECT 1 x FROM blocks WHERE id = ?1').bind(id).first());
     // 프로그램이 "이 PC가 차단됐는지" 물어봄
