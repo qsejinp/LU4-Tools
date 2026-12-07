@@ -84,7 +84,7 @@ async function netCode(req, env) {
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 
 // ---- 디스코드 공유 캐릭터 현황판(shareBoard) ----
-const SHARE_SEED = [['oWCo', '워크', 52], ['oUUo', '블댄', 52], ['ZIC', '도미', 62], ['WITH', '소싱', 59]];
+const SHARE_SEED = [['oWCo', '워크', 52], ['oUUo', '블댄', 52], ['ZIC', '오버', 62], ['WITH', '소싱', 59]];
 // 붙여 넣을 때 딸려 온 공백·줄바꿈·따옴표를 떼고 읽음
 const dEnv = (env, k) => String(env[k] || '').trim().replace(/^["'`]+|["'`]+$/g, '').trim();
 const hexBuf = h => new Uint8Array((h.match(/.{2}/g) || []).map(x => parseInt(x, 16)));
@@ -104,8 +104,7 @@ async function discordOk(req, body, pub) {
 const SHARE_GRP = { '워크': '버퍼', '도미': '버퍼', '오버': '버퍼', '프로핏': '버퍼', '프로': '버퍼', '비숍': '버퍼', '엘더': '버퍼', '실엘': '버퍼', '블댄': '가무', '소싱': '가무' };
 const grpOf = r => (r.grp && String(r.grp).trim()) || SHARE_GRP[String(r.job || '').trim()] || '기타';
 async function shareRows(db) {
-  // 분류 칸이 없던 예전 표면 칸을 만들고, 그때 한 번만 '오버'를 '도미'로 바꿈(요청한 표기)
-  try { await db.prepare('ALTER TABLE share ADD COLUMN grp TEXT').run(); await db.prepare("UPDATE share SET job = '도미' WHERE job = '오버'").run(); } catch (e) { /* 이미 있음 */ }
+  try { await db.prepare('ALTER TABLE share ADD COLUMN grp TEXT').run(); } catch (e) { /* 이미 있음 */ }
   const q = 'SELECT k, name, job, lv, ord, by, byid, t, grp FROM share ORDER BY ord, name';
   let rows = (await db.prepare(q).all()).results || [];
   if (!rows.length) {
@@ -247,7 +246,7 @@ export default {
     if (url.pathname === '/discord-check') {
       const a = dEnv(env, 'DISCORD_APP_ID'), k = dEnv(env, 'DISCORD_PUBLIC_KEY'), t = dEnv(env, 'DISCORD_BOT_TOKEN');
       const line = (n, v, ok, hint) => n + ': ' + (v ? (ok ? '정상 (' + v.length + '자)' : '모양이 이상해요 (' + v.length + '자) → ' + hint) : '없음 → Cloudflare Settings > Variables and Secrets 에 이 이름으로 넣어 주세요');
-      const txt = ['새 코드: 올라가 있음 (분류 상자 판)',
+      const txt = ['새 코드: 올라가 있음 (분류 상자 판 2)',
         line('DISCORD_APP_ID', a, /^\d{17,20}$/.test(a), '숫자 17~20자리여야 해요 (General Information 의 Application ID)'),
         line('DISCORD_PUBLIC_KEY', k, /^[0-9a-f]{64}$/i.test(k), '영문·숫자 64자여야 해요 (General Information 의 Public Key)'),
         line('DISCORD_BOT_TOKEN', t, t.length >= 50 && t.split('.').length === 3, '점(.)으로 나뉜 세 부분의 긴 글자여야 해요 (Bot 메뉴의 Token)')].join('\n');
