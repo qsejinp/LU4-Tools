@@ -84,7 +84,7 @@ async function netCode(req, env) {
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 
 // ---- 디스코드 공유 캐릭터 현황판(shareBoard) ----
-const SHARE_SEED = [['oWCo', '워크', 52], ['oUUo', '블댄', 52], ['ZIC', '오버', 62], ['WITH', '소싱', 59]];
+const SHARE_SEED = [['oWCo', '워크', 52], ['oUUo', '블댄', 52], ['ZIC', '도미', 62], ['WITH', '소싱', 59]];
 // 붙여 넣을 때 딸려 온 공백·줄바꿈·따옴표를 떼고 읽음
 const dEnv = (env, k) => String(env[k] || '').trim().replace(/^["'`]+|["'`]+$/g, '').trim();
 const hexBuf = h => new Uint8Array((h.match(/.{2}/g) || []).map(x => parseInt(x, 16)));
@@ -100,14 +100,26 @@ async function discordOk(req, body, pub) {
   }
   return false;
 }
+// 분류(grp): 버퍼 / 가무 / 기타. 따로 정하지 않으면 직업 이름으로 정함
+const SHARE_GRP = { '워크': '버퍼', '도미': '버퍼', '오버': '버퍼', '프로핏': '버퍼', '프로': '버퍼', '비숍': '버퍼', '엘더': '버퍼', '실엘': '버퍼', '블댄': '가무', '소싱': '가무' };
+const grpOf = r => (r.grp && String(r.grp).trim()) || SHARE_GRP[String(r.job || '').trim()] || '기타';
 async function shareRows(db) {
-  let rows = (await db.prepare('SELECT k, name, job, lv, ord, by, byid, t FROM share ORDER BY ord, name').all()).results || [];
+  // 분류 칸이 없던 예전 표면 칸을 만들고, 그때 한 번만 '오버'를 '도미'로 바꿈(요청한 표기)
+  try { await db.prepare('ALTER TABLE share ADD COLUMN grp TEXT').run(); await db.prepare("UPDATE share SET job = '도미' WHERE job = '오버'").run(); } catch (e) { /* 이미 있음 */ }
+  const q = 'SELECT k, name, job, lv, ord, by, byid, t, grp FROM share ORDER BY ord, name';
+  let rows = (await db.prepare(q).all()).results || [];
   if (!rows.length) {
     let i = 0;
     for (const [n, j, l] of SHARE_SEED) await db.prepare('INSERT OR IGNORE INTO share (k, name, job, lv, ord) VALUES (?1, ?2, ?3, ?4, ?5)').bind(n.toLowerCase(), n, j, l, i++).run();
-    rows = (await db.prepare('SELECT k, name, job, lv, ord, by, byid, t FROM share ORDER BY ord, name').all()).results || [];
+    rows = (await db.prepare(q).all()).results || [];
   }
   return rows;
+}
+// 분류 순서: 버퍼, 가무, 그다음은 처음 나온 순서
+function shareGroups(rows) {
+  const m = new Map([['버퍼', []], ['가무', []]]);
+  for (const r of rows) { const g = grpOf(r); if (!m.has(g)) m.set(g, []); m.get(g).push(r); }
+  return [...m].filter(([, v]) => v.length);
 }
 const mdSafe = x => String(x || '').replace(/[\\`*_~|<>@#]/g, '').slice(0, 32);
 // 테두리 상자 모양(boxBoard): 디스코드 새 구성 요소(Components V2)로 그림. 상자 안에 캐릭터마다 한 줄, 오른쪽에 버튼.
@@ -115,27 +127,27 @@ const mdSafe = x => String(x || '').replace(/[\\`*_~|<>@#]/g, '').slice(0, 32);
 function shareBox(rows) {
   const used = rows.filter(r => r.by).length;
   const tag = r => r.job ? `${mdSafe(r.job)}(${mdSafe(r.name)})` : mdSafe(r.name);
-  const inner = [
-    { type: 10, content: `## 공유 캐릭터 현황\n-# 전체 ${rows.length} · 사용중 ${used} · 비어 있음 ${rows.length - used}` },
-    { type: 14, divider: true, spacing: 1 }
-  ];
-  for (const r of rows) {
-    inner.push({
-      type: 9,
-      components: [{ type: 10, content: `${r.by ? '🔴' : '🟢'} **${tag(r)}**${r.lv ? ' · Lv.' + r.lv : ''}\n-# ${r.by ? `사용중 · ${mdSafe(r.by)} · <t:${r.t}:R>` : '비어 있음'}` }],
-      accessory: { type: 2, style: r.by ? 4 : 3, label: r.by ? '사용중' : '사용하기', custom_id: 'sh:' + r.k }
-    });
+  const inner = [{ type: 10, content: `## 공유 캐릭터 현황\n-# 전체 ${rows.length} · 사용중 ${used} · 비어 있음 ${rows.length - used}` }];
+  for (const [g, list] of shareGroups(rows)) {
+    inner.push({ type: 14, divider: true, spacing: 1 });
+    inner.push({ type: 10, content: `### ${mdSafe(g)}\n` + list.map(r => `${r.by ? '🔴' : '🟢'} **${tag(r)}**${r.lv ? ' · Lv.' + r.lv : ''} — ${r.by ? `사용중 · ${mdSafe(r.by)} · <t:${r.t}:R>` : '비어 있음'}`).join('\n') });
+    for (let x = 0; x < list.length; x += 4) {
+      inner.push({ type: 1, components: list.slice(x, x + 4).map(r => ({ type: 2, style: r.by ? 4 : 3, label: (tag(r) + (r.by ? ' 사용중' : ' 사용하기')).slice(0, 80), custom_id: 'sh:' + r.k })) });
+    }
   }
   inner.push({ type: 14, divider: true, spacing: 1 });
   inner.push({ type: 10, content: '-# 쓰기 전에 초록 [사용하기]를 누르세요. 다 쓰면 빨간 [사용중]을 눌러 풀어 주세요.' });
   return { flags: 32768, components: [{ type: 17, accent_color: used ? 0xE67E22 : 0x2ECC71, components: inner }], allowed_mentions: { parse: [] } };
 }
+// 구성 요소 수(한 글에 40개까지)
+const compCount = c => 1 + ((c.components || []).reduce((n, x) => n + compCount(x), 0)) + (c.accessory ? 1 : 0);
 function shareMsg(rows, box) {
-  if (box && rows.length && rows.length <= 11) return shareBox(rows);
+  if (box && rows.length) { const b = shareBox(rows); if (b.components.reduce((n, x) => n + compCount(x), 0) <= 40) return b; }
   // 깔끔한 카드 모양(embed): 캐릭터마다 칸 하나. 초록 = 비어 있음(쓸 수 있음), 빨강 = 사용 중. 버튼 색도 같은 뜻
   const used = rows.filter(r => r.by).length;
   // 직업을 앞에, 캐릭터 이름을 괄호에: "블댄(oUUo)"
   const tag = r => r.job ? `${mdSafe(r.job)}(${mdSafe(r.name)})` : mdSafe(r.name);
+  rows = shareGroups(rows).flatMap(([, v]) => v);
   const fields = rows.slice(0, 24).map(r => ({
     name: (r.by ? '🔴 ' : '🟢 ') + tag(r),
     value: (r.lv ? 'Lv.' + r.lv + '\n' : '') + (r.by ? `**사용중** · ${mdSafe(r.by)}\n<t:${r.t}:R>` : '비어 있음'),
@@ -188,8 +200,8 @@ async function discordHandle(req, env, now) {
       if (!n) return eph('이름을 적어 주세요.');
       const mx = (await db.prepare('SELECT MAX(ord) m FROM share').first()) || {};
       await shareRows(db);
-      await db.prepare('INSERT INTO share (k, name, job, lv, ord) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(k) DO UPDATE SET name = ?2, job = ?3, lv = ?4')
-        .bind(n.toLowerCase(), n, String(opt['직업'] || '').slice(0, 16), parseInt(opt['레벨'] || 0, 10) || 0, (mx.m == null ? 0 : mx.m + 1)).run();
+      await db.prepare('INSERT INTO share (k, name, job, lv, ord, grp) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(k) DO UPDATE SET name = ?2, job = ?3, lv = ?4, grp = ?6')
+        .bind(n.toLowerCase(), n, String(opt['직업'] || '').slice(0, 16), parseInt(opt['레벨'] || 0, 10) || 0, (mx.m == null ? 0 : mx.m + 1), String(opt['분류'] || '').trim().slice(0, 12) || null).run();
       return eph(`'${mdSafe(n)}' 을(를) 넣었어요. 현황판 글의 버튼을 아무거나 한 번 누르면 목록이 새로 그려져요. (새 글이 필요하면 /공유판 보기)`);
     }
     if (sub.name === '삭제') {
@@ -211,7 +223,8 @@ async function discordSetup(env) {
       { type: 1, name: '추가', description: '공유 캐릭터를 넣거나 직업·레벨을 고쳐요', options: [
         { type: 3, name: '이름', description: '캐릭터 이름', required: true },
         { type: 3, name: '직업', description: '직업', required: false },
-        { type: 4, name: '레벨', description: '레벨', required: false }] },
+        { type: 4, name: '레벨', description: '레벨', required: false },
+        { type: 3, name: '분류', description: '버퍼 / 가무 등 묶음 이름 (비우면 직업으로 정함)', required: false }] },
       { type: 1, name: '삭제', description: '공유 캐릭터를 빼요', options: [{ type: 3, name: '이름', description: '캐릭터 이름', required: true }] }
     ]
   }];
@@ -234,7 +247,7 @@ export default {
     if (url.pathname === '/discord-check') {
       const a = dEnv(env, 'DISCORD_APP_ID'), k = dEnv(env, 'DISCORD_PUBLIC_KEY'), t = dEnv(env, 'DISCORD_BOT_TOKEN');
       const line = (n, v, ok, hint) => n + ': ' + (v ? (ok ? '정상 (' + v.length + '자)' : '모양이 이상해요 (' + v.length + '자) → ' + hint) : '없음 → Cloudflare Settings > Variables and Secrets 에 이 이름으로 넣어 주세요');
-      const txt = ['새 코드: 올라가 있음 (상자 모양 판)',
+      const txt = ['새 코드: 올라가 있음 (분류 상자 판)',
         line('DISCORD_APP_ID', a, /^\d{17,20}$/.test(a), '숫자 17~20자리여야 해요 (General Information 의 Application ID)'),
         line('DISCORD_PUBLIC_KEY', k, /^[0-9a-f]{64}$/i.test(k), '영문·숫자 64자여야 해요 (General Information 의 Public Key)'),
         line('DISCORD_BOT_TOKEN', t, t.length >= 50 && t.split('.').length === 3, '점(.)으로 나뉜 세 부분의 긴 글자여야 해요 (Bot 메뉴의 Token)')].join('\n');
