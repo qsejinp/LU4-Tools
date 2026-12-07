@@ -85,6 +85,8 @@ function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<':
 
 // ---- 디스코드 공유 캐릭터 현황판(shareBoard) ----
 const SHARE_SEED = [['oWCo', '워크', 52], ['oUUo', '블댄', 52], ['ZIC', '오버', 62], ['WITH', '소싱', 59]];
+// 붙여 넣을 때 딸려 온 공백·줄바꿈·따옴표를 떼고 읽음
+const dEnv = (env, k) => String(env[k] || '').trim().replace(/^["'`]+|["'`]+$/g, '').trim();
 const hexBuf = h => new Uint8Array((h.match(/.{2}/g) || []).map(x => parseInt(x, 16)));
 async function discordOk(req, body, pub) {
   const sig = req.headers.get('x-signature-ed25519') || '', ts = req.headers.get('x-signature-timestamp') || '';
@@ -129,7 +131,7 @@ const dJson = o => new Response(JSON.stringify(o), { headers: { 'content-type': 
 const dWho = i => { const m = i.member || {}, u = m.user || i.user || {}; return { name: m.nick || u.global_name || u.username || '누군가', id: String(u.id || '') }; };
 async function discordHandle(req, env, now) {
   const body = await req.text();
-  if (!(await discordOk(req, body, env.DISCORD_PUBLIC_KEY))) return new Response('bad signature', { status: 401 });
+  if (!(await discordOk(req, body, dEnv(env, 'DISCORD_PUBLIC_KEY')))) return new Response('bad signature', { status: 401 });
   let i; try { i = JSON.parse(body); } catch (e) { return new Response('bad', { status: 400 }); }
   if (i.type === 1) return dJson({ type: 1 });
   const db = env.DB;
@@ -166,7 +168,8 @@ async function discordHandle(req, env, now) {
   return dJson({ type: 4, data: { content: '알 수 없는 요청이에요.', flags: 64 } });
 }
 async function discordSetup(env) {
-  if (!env.DISCORD_APP_ID || !env.DISCORD_BOT_TOKEN) return new Response('DISCORD_APP_ID / DISCORD_BOT_TOKEN 값이 없어요', { status: 500 });
+  const appId = dEnv(env, 'DISCORD_APP_ID'), token = dEnv(env, 'DISCORD_BOT_TOKEN');
+  if (!appId || !token) return new Response('DISCORD_APP_ID / DISCORD_BOT_TOKEN 값이 없어요', { status: 500, headers: { 'content-type': 'text/plain; charset=utf-8' } });
   const cmd = [{
     name: '공유판', description: '공유 캐릭터 현황판', default_member_permissions: '32', dm_permission: false,
     options: [
@@ -178,8 +181,8 @@ async function discordSetup(env) {
       { type: 1, name: '삭제', description: '공유 캐릭터를 빼요', options: [{ type: 3, name: '이름', description: '캐릭터 이름', required: true }] }
     ]
   }];
-  const r = await fetch(`https://discord.com/api/v10/applications/${env.DISCORD_APP_ID}/commands`, {
-    method: 'PUT', headers: { 'content-type': 'application/json', authorization: 'Bot ' + env.DISCORD_BOT_TOKEN }, body: JSON.stringify(cmd)
+  const r = await fetch(`https://discord.com/api/v10/applications/${appId}/commands`, {
+    method: 'PUT', headers: { 'content-type': 'application/json', authorization: 'Bot ' + token }, body: JSON.stringify(cmd)
   });
   return new Response(r.ok ? '명령을 등록했어요. 디스코드에서 /공유판 보기 를 써 보세요.' : ('등록 실패 ' + r.status + ': ' + (await r.text()).slice(0, 300)), { status: r.ok ? 200 : 500, headers: { 'content-type': 'text/plain; charset=utf-8' } });
 }
@@ -192,6 +195,16 @@ export default {
 
     // 디스코드 공유 캐릭터 현황판: 버튼·명령은 디스코드가 서명해서 보냄(다른 곳에서 온 요청은 거절)
     if (url.pathname === '/discord' && req.method === 'POST') return discordHandle(req, env, now);
+    // 설정 점검: 값 자체는 보여 주지 않고 '있는지'와 길이·모양만 알려 줌
+    if (url.pathname === '/discord-check') {
+      const a = dEnv(env, 'DISCORD_APP_ID'), k = dEnv(env, 'DISCORD_PUBLIC_KEY'), t = dEnv(env, 'DISCORD_BOT_TOKEN');
+      const line = (n, v, ok, hint) => n + ': ' + (v ? (ok ? '정상 (' + v.length + '자)' : '모양이 이상해요 (' + v.length + '자) → ' + hint) : '없음 → Cloudflare Settings > Variables and Secrets 에 이 이름으로 넣어 주세요');
+      const txt = ['새 코드: 올라가 있음',
+        line('DISCORD_APP_ID', a, /^\d{17,20}$/.test(a), '숫자 17~20자리여야 해요 (General Information 의 Application ID)'),
+        line('DISCORD_PUBLIC_KEY', k, /^[0-9a-f]{64}$/i.test(k), '영문·숫자 64자여야 해요 (General Information 의 Public Key)'),
+        line('DISCORD_BOT_TOKEN', t, t.length >= 50 && t.split('.').length === 3, '점(.)으로 나뉜 세 부분의 긴 글자여야 해요 (Bot 메뉴의 Token)')].join('\n');
+      return new Response(txt, { headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } });
+    }
     if (url.pathname === '/discord-setup') {
       if (!env.VIEW_KEY || url.searchParams.get('key') !== env.VIEW_KEY) return new Response('no', { status: 403 });
       return discordSetup(env);
