@@ -110,7 +110,28 @@ async function shareRows(db) {
   return rows;
 }
 const mdSafe = x => String(x || '').replace(/[\\`*_~|<>@#]/g, '').slice(0, 32);
-function shareMsg(rows) {
+// 테두리 상자 모양(boxBoard): 디스코드 새 구성 요소(Components V2)로 그림. 상자 안에 캐릭터마다 한 줄, 오른쪽에 버튼.
+// 한 글에 구성 요소 40개까지라 캐릭터가 11개를 넘으면 예전 카드 모양으로 그림
+function shareBox(rows) {
+  const used = rows.filter(r => r.by).length;
+  const tag = r => r.job ? `${mdSafe(r.job)}(${mdSafe(r.name)})` : mdSafe(r.name);
+  const inner = [
+    { type: 10, content: `## 공유 캐릭터 현황\n-# 전체 ${rows.length} · 사용중 ${used} · 비어 있음 ${rows.length - used}` },
+    { type: 14, divider: true, spacing: 1 }
+  ];
+  for (const r of rows) {
+    inner.push({
+      type: 9,
+      components: [{ type: 10, content: `${r.by ? '🔴' : '🟢'} **${tag(r)}**${r.lv ? ' · Lv.' + r.lv : ''}\n-# ${r.by ? `사용중 · ${mdSafe(r.by)} · <t:${r.t}:R>` : '비어 있음'}` }],
+      accessory: { type: 2, style: r.by ? 4 : 3, label: r.by ? '사용중' : '사용하기', custom_id: 'sh:' + r.k }
+    });
+  }
+  inner.push({ type: 14, divider: true, spacing: 1 });
+  inner.push({ type: 10, content: '-# 쓰기 전에 초록 [사용하기]를 누르세요. 다 쓰면 빨간 [사용중]을 눌러 풀어 주세요.' });
+  return { flags: 32768, components: [{ type: 17, accent_color: used ? 0xE67E22 : 0x2ECC71, components: inner }], allowed_mentions: { parse: [] } };
+}
+function shareMsg(rows, box) {
+  if (box && rows.length && rows.length <= 11) return shareBox(rows);
   // 깔끔한 카드 모양(embed): 캐릭터마다 칸 하나. 초록 = 비어 있음(쓸 수 있음), 빨강 = 사용 중. 버튼 색도 같은 뜻
   const used = rows.filter(r => r.by).length;
   // 직업을 앞에, 캐릭터 이름을 괄호에: "블댄(oUUo)"
@@ -154,7 +175,9 @@ async function discordHandle(req, env, now) {
       if (row.by) await db.prepare('UPDATE share SET by = NULL, byid = NULL, t = NULL WHERE k = ?1').bind(k).run();
       else await db.prepare('UPDATE share SET by = ?2, byid = ?3, t = ?4 WHERE k = ?1').bind(k, w.name, w.id, now).run();
     }
-    return dJson({ type: 7, data: shareMsg(await shareRows(db)) });
+    // 버튼이 달린 글이 상자 모양(V2)이면 상자로, 예전 글이면 예전 모양 그대로 고쳐 씀(한 번 V2가 아닌 글은 V2로 못 바꿈)
+    const isBox = !!(((i.message && i.message.flags) || 0) & 32768);
+    return dJson({ type: 7, data: shareMsg(await shareRows(db), isBox) });
   }
   if (i.type === 2) {   // /공유판 명령 (서버 관리 권한이 있는 사람만 보이게 등록함)
     const sub = ((i.data && i.data.options) || [])[0] || {}, opt = {};
@@ -174,7 +197,7 @@ async function discordHandle(req, env, now) {
       const r = await db.prepare('DELETE FROM share WHERE k = ?1').bind(n).run();
       return eph(r.meta && r.meta.changes ? '뺐어요. 현황판 글의 버튼을 한 번 누르면 목록이 새로 그려져요.' : '그 이름은 목록에 없어요.');
     }
-    return dJson({ type: 4, data: shareMsg(await shareRows(db)) });   // 보기: 현황판 글 올리기
+    return dJson({ type: 4, data: shareMsg(await shareRows(db), true) });   // 보기: 현황판 글 올리기(상자 모양)
   }
   return dJson({ type: 4, data: { content: '알 수 없는 요청이에요.', flags: 64 } });
 }
@@ -211,7 +234,7 @@ export default {
     if (url.pathname === '/discord-check') {
       const a = dEnv(env, 'DISCORD_APP_ID'), k = dEnv(env, 'DISCORD_PUBLIC_KEY'), t = dEnv(env, 'DISCORD_BOT_TOKEN');
       const line = (n, v, ok, hint) => n + ': ' + (v ? (ok ? '정상 (' + v.length + '자)' : '모양이 이상해요 (' + v.length + '자) → ' + hint) : '없음 → Cloudflare Settings > Variables and Secrets 에 이 이름으로 넣어 주세요');
-      const txt = ['새 코드: 올라가 있음 (카드 모양 판 3)',
+      const txt = ['새 코드: 올라가 있음 (상자 모양 판)',
         line('DISCORD_APP_ID', a, /^\d{17,20}$/.test(a), '숫자 17~20자리여야 해요 (General Information 의 Application ID)'),
         line('DISCORD_PUBLIC_KEY', k, /^[0-9a-f]{64}$/i.test(k), '영문·숫자 64자여야 해요 (General Information 의 Public Key)'),
         line('DISCORD_BOT_TOKEN', t, t.length >= 50 && t.split('.').length === 3, '점(.)으로 나뉜 세 부분의 긴 글자여야 해요 (Bot 메뉴의 Token)')].join('\n');
