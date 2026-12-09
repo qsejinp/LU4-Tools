@@ -349,7 +349,7 @@ export default {
     if (url.pathname === '/discord-check') {
       const a = dEnv(env, 'DISCORD_APP_ID'), k = dEnv(env, 'DISCORD_PUBLIC_KEY'), t = dEnv(env, 'DISCORD_BOT_TOKEN');
       const line = (n, v, ok, hint) => n + ': ' + (v ? (ok ? '정상 (' + v.length + '자)' : '모양이 이상해요 (' + v.length + '자) → ' + hint) : '없음 → Cloudflare Settings > Variables and Secrets 에 이 이름으로 넣어 주세요');
-      const txt = ['새 코드: 올라가 있음 (디코 아이디 직접 입력 판)',
+      const txt = ['새 코드: 올라가 있음 (디스코드 칸 판)',
         line('DISCORD_APP_ID', a, /^\d{17,20}$/.test(a), '숫자 17~20자리여야 해요 (General Information 의 Application ID)'),
         line('DISCORD_PUBLIC_KEY', k, /^[0-9a-f]{64}$/i.test(k), '영문·숫자 64자여야 해요 (General Information 의 Public Key)'),
         line('DISCORD_BOT_TOKEN', t, t.length >= 50 && t.split('.').length === 3, '점(.)으로 나뉜 세 부분의 긴 글자여야 해요 (Bot 메뉴의 Token)')].join('\n');
@@ -630,12 +630,12 @@ for (const t of (await clanList(env)).list) clan.add(t.toLowerCase().replace(/[i
       // 이름마다 색을 따로: 혈원 흰색, 비혈원 주황색(명단을 못 받았으면 모두 흰색), 이름 확인 전은 흐리게
       const nm = t => String(t || '').split(', ').filter(x => x).map(x => `<span class="${x === '(이름 확인 전)' ? 'nx' : (!clan.size || isClan(x)) ? 'nc' : 'no'}">${esc(x)}</span>`).join('<span class="nx">, </span>');
       const sumT = recs.reduce((x, r) => x + r.total, 0), sumD = recs.reduce((x, r) => x + r.today, 0);
-      const trs = recs.map((r, i) => `<tr class="r${r.rank}" data-v="${i + 1}|${esc(r.rep.toLowerCase())}|${esc(r.others.toLowerCase())}|${r.today}|${r.total}|${r.days}|${r.last}|${r.house ? r.house * 100 + hmem[r.g].indexOf(r) : 999999}"><td>${i + 1}</td><td class="l">${r.live ? '<span class="on">●</span> ' : ''}${nm(r.rep)}${r.d ? ` <span class="dc">@${esc(r.d)}</span>` : ''}</td><td class="l o">${nm(r.others)}</td><td>${r.today > 0 ? fmt(r.today) : '-'}</td><td>${fmt(r.total)}</td><td>${r.days}일</td><td>${r.lastTxt}</td><td class="hs ${r.house ? 'h' + r.house % 6 : 'hn'}">${r.houseTxt}</td></tr>`).join('');
+      const trs = recs.map((r, i) => `<tr class="r${r.rank}" data-v="${i + 1}|${esc(String(r.d || '').toLowerCase())}|${esc(r.rep.toLowerCase())}|${esc(r.others.toLowerCase())}|${r.today}|${r.total}|${r.days}|${r.last}|${r.house ? r.house * 100 + hmem[r.g].indexOf(r) : 999999}"><td>${i + 1}</td><td class="l dc">${r.d ? '@' + esc(r.d) : ''}</td><td class="l">${r.live ? '<span class="on">●</span> ' : ''}${nm(r.rep)}</td><td class="l o">${nm(r.others)}</td><td>${r.today > 0 ? fmt(r.today) : '-'}</td><td>${fmt(r.total)}</td><td>${r.days}일</td><td>${r.lastTxt}</td><td class="hs ${r.house ? 'h' + r.house % 6 : 'hn'}">${r.houseTxt}</td></tr>`).join('');
       statHtml = `<h1 style="margin-top:28px">사용 통계</h1>
-<p class="sub">기록 시작 ${data.stats.from ? kst(data.stats.from).slice(0, 5) : '-'} · PC ${recs.length}대 · 오늘 합계 ${fmt(sumD)} · 전체 합계 ${fmt(sumT)}<br>이름 색: 흰색 = 혈원, 주황색 = 비혈원 · <span class="on">●</span> = 지금 접속 중 · 같은 집 = 같은 공유기를 쓰는 PC 묶음(값 없음 = 공유기 값을 못 읽은 PC) · 현재 캐릭터 = 접속 중이면 지금 하는 캐릭터, 아니면 가장 오래 쓴 캐릭터 · <span class="dc">@이름</span> = 디스코드 아이디(현황 프로그램에서 적은 것) · 칸 제목을 누르면 정렬 (NO = 기본 순서)</p>
-<div class="sc"><table id="st"><thead><tr><th>NO</th><th title="접속 중이면 지금 하는 캐릭터, 아니면 가장 오래 한 캐릭터">현재 캐릭터(대표)</th><th>다른 캐릭터</th><th>오늘</th><th>전체</th><th>접속일</th><th>마지막 접속</th><th>같은 집</th></tr></thead><tbody>${trs}</tbody></table></div>
+<p class="sub">기록 시작 ${data.stats.from ? kst(data.stats.from).slice(0, 5) : '-'} · PC ${recs.length}대 · 오늘 합계 ${fmt(sumD)} · 전체 합계 ${fmt(sumT)}<br>이름 색: 흰색 = 혈원, 주황색 = 비혈원 · <span class="on">●</span> = 지금 접속 중 · 같은 집 = 같은 공유기를 쓰는 PC 묶음(값 없음 = 공유기 값을 못 읽은 PC) · 현재 캐릭터 = 접속 중이면 지금 하는 캐릭터, 아니면 가장 오래 쓴 캐릭터 · 디스코드 = 현황 프로그램에서 직접 적은 아이디 · 칸 제목을 누르면 정렬 (NO = 기본 순서)</p>
+<div class="sc"><table id="st"><thead><tr><th>NO</th><th title="현황 프로그램에서 직접 적은 디스코드 아이디">디스코드</th><th title="접속 중이면 지금 하는 캐릭터, 아니면 가장 오래 한 캐릭터">현재 캐릭터(대표)</th><th>다른 캐릭터</th><th>오늘</th><th>전체</th><th>접속일</th><th>마지막 접속</th><th>같은 집</th></tr></thead><tbody>${trs}</tbody></table></div>
 <script>(function(){var t=document.getElementById('st'),b=t.tBodies[0],hs=t.tHead.rows[0].cells,cur=0,desc=false,names=[];for(var i=0;i<hs.length;i++)names.push(hs[i].textContent);
-function go(c){if(cur===c)desc=!desc;else{cur=c;desc=c>=3;}var rs=[].slice.call(b.rows);rs.sort(function(x,y){var a=x.getAttribute('data-v').split('|'),d=y.getAttribute('data-v').split('|'),p=a[c],q=d[c],r;if(c===1||c===2)r=p<q?-1:p>q?1:0;else r=parseFloat(p)-parseFloat(q);if(desc)r=-r;return r||(parseFloat(a[0])-parseFloat(d[0]));});rs.forEach(function(r){b.appendChild(r);});for(var i=0;i<hs.length;i++)hs[i].textContent=names[i]+(i===c?(desc?' ▼':' ▲'):'');}
+function go(c){if(cur===c)desc=!desc;else{cur=c;desc=c>=4;}var rs=[].slice.call(b.rows);rs.sort(function(x,y){var a=x.getAttribute('data-v').split('|'),d=y.getAttribute('data-v').split('|'),p=a[c],q=d[c],r;if(c>=1&&c<=3)r=p<q?-1:p>q?1:0;else r=parseFloat(p)-parseFloat(q);if(desc)r=-r;if(c===1&&!p!==!q)r=p?-1:1;return r||(parseFloat(a[0])-parseFloat(d[0]));});rs.forEach(function(r){b.appendChild(r);});for(var i=0;i<hs.length;i++)hs[i].textContent=names[i]+(i===c?(desc?' ▼':' ▲'):'');}
 for(var i=0;i<hs.length;i++)(function(i){hs[i].style.cursor='pointer';hs[i].onclick=function(){go(i);};})(i);hs[0].textContent=names[0]+' ▲';})();</script>`;
     }
 
@@ -657,7 +657,7 @@ for(var i=0;i<hs.length;i++)(function(i){hs[i].style.cursor='pointer';hs[i].oncl
 <style>body{font-family:system-ui,'Malgun Gothic',sans-serif;background:#16181d;color:#e8e8e8;max-width:${data.stats ? 900 : 560}px;margin:24px auto;padding:0 16px}
 h1{font-size:20px}table{width:100%;border-collapse:collapse;margin:12px 0}td,th{padding:10px;border-bottom:1px solid #333;text-align:center}
 th{color:#aaa;font-weight:normal;font-size:13px}td:first-child{text-align:left}.big{font-size:26px;font-weight:bold;color:#6fd36f}
-.sub{color:#999;font-size:13px}.dc{color:#8ea1e1;font-size:12px}ul{color:#bbb;font-size:14px}
+.sub{color:#999;font-size:13px}.dc{color:#8ea1e1;font-size:13px;white-space:nowrap}ul{color:#bbb;font-size:14px}
 .sc{overflow-x:auto}#st{font-size:13px;min-width:640px}#st td,#st th{padding:7px 6px;white-space:nowrap}#st td.l{text-align:left}#st td.o{white-space:normal;min-width:150px;color:inherit;opacity:.85}
 #st tr.r2 td{color:#888}.nc{color:#e8e8e8}.no{color:#f5a546}.nx{color:#888}.on{color:#6fd36f}#st td.hs{font-size:12px}.h1{color:#7cc4ff}.h2{color:#ffd166}.h3{color:#c79bff}.h4{color:#6fd3b0}.h5{color:#ff9e9e}.h0{color:#b8d46f}.hn{color:#777}</style></head><body>
 <h1>LU4 Tools 사용 현황</h1>
