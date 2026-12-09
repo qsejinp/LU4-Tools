@@ -163,12 +163,40 @@ async function shareStats(db, days, now) {
   out.push('', '__최근 기록__', ...logs.slice(0, 10).map(l => `<t:${l.t0}:d> <t:${l.t0}:t>~<t:${l.t1}:t> · ${tagOf(l)} · ${mdSafe(l.by)} · ${durKo(l.t1 - l.t0)}${l.forced ? ' (관리자가 풂)' : ''}`));
   return out.join('\n').slice(0, 1900);
 }
+// 디스코드 아이디 표(duser): 사용자 번호 -> 아이디(@handle). 버튼을 누를 때 적어 두고, 웹 현황에서 이름 옆에 보여 줌
+const DUSER_SQL = 'CREATE TABLE IF NOT EXISTS duser (id TEXT PRIMARY KEY, u TEXT, t INTEGER)';
+async function duserPut(db, id, u, now) {
+  if (!id || !u) return;
+  const q = 'INSERT INTO duser (id, u, t) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO UPDATE SET u = excluded.u, t = excluded.t';
+  try { await db.prepare(q).bind(id, u, now).run(); }
+  catch (e) { try { await db.prepare(DUSER_SQL).run(); await db.prepare(q).bind(id, u, now).run(); } catch (e2) { /* 아이디 표는 없어도 현황판은 돌아감 */ } }
+}
+// 번호 목록의 아이디를 찾음. 표에 없는 번호(이 기능 전에 남은 기록)는 디스코드에 물어서 채움(한 번에 8명까지, 봇 토큰 사용)
+async function duserMap(db, env, ids, now) {
+  const m = new Map(); ids = [...new Set(ids.filter(x => /^\d{15,22}$/.test(x || '')))];
+  if (!ids.length) return m;
+  try {
+    await db.prepare(DUSER_SQL).run();
+    for (const r of ((await db.prepare('SELECT id, u FROM duser').all()).results || [])) m.set(r.id, r.u);
+    const token = dEnv(env, 'DISCORD_BOT_TOKEN');
+    if (token) for (const id of ids.filter(x => !m.has(x)).slice(0, 8)) {
+      try {
+        const r = await fetch('https://discord.com/api/v10/users/' + id, { headers: { authorization: 'Bot ' + token } });
+        if (r.ok) { const j = await r.json(); if (j && j.username) { m.set(id, String(j.username)); await duserPut(db, id, String(j.username), now); } }
+      } catch (e) { /* 다음에 다시 */ }
+    }
+  } catch (e) { /* 아이디 없이 이름만 보여 줌 */ }
+  return m;
+}
 // 웹에서 보는 공유판 현황(shareWeb): /share?key=보기키 . 지금 상태 + 최근 N일 사용 기록. 디스코드 없이 봄
-async function sharePage(db, days, now, keyQ) {
+async function sharePage(db, days, now, keyQ, env) {
   await db.prepare(SHARE_LOG_SQL).run();
   const rows = shareGroups(await shareRows(db)).flatMap(([g, v]) => v.map(r => ({ ...r, g })));
   const since = now - days * 86400;
-  const logs = (await db.prepare('SELECT k, name, job, by, t0, t1, forced FROM share_log WHERE t1 >= ?1 ORDER BY t1 DESC LIMIT 1000').bind(since).all()).results || [];
+  const logs = (await db.prepare('SELECT k, name, job, by, byid, t0, t1, forced FROM share_log WHERE t1 >= ?1 ORDER BY t1 DESC LIMIT 1000').bind(since).all()).results || [];
+  const du = await duserMap(db, env || {}, [...rows.map(r => r.byid), ...logs.map(l => l.byid)], now);
+  // 사용자 칸: 이름 + 디스코드 아이디(@handle). 아이디를 모르면 이름만
+  const who = (by, id) => esc(by || '') + (du.get(id) ? ` <span class="sub">@${esc(du.get(id))}</span>` : '');
   const tagOf = r => r.job ? `${r.job}(${r.name})` : r.name;
   const kst = t => { const d = new Date((t + 9 * 3600) * 1000), p = n => String(n).padStart(2, '0'); return `${d.getUTCMonth() + 1}/${d.getUTCDate()} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`; };
   const sum = keyFn => { const m = new Map(); for (const l of logs) { const k = keyFn(l), o = m.get(k) || { n: 0, s: 0 }; o.n++; o.s += Math.max(0, l.t1 - Math.max(l.t0, since)); m.set(k, o); } return [...m].sort((a, b) => b[1].s - a[1].s); };
@@ -181,11 +209,11 @@ h1{font-size:20px}h2{font-size:15px;color:#aaa;margin:26px 0 4px;font-weight:nor
 th{color:#aaa;font-weight:normal;font-size:13px}.sub{color:#999;font-size:13px}.on{color:#ff8f7a;font-weight:600}.off{color:#6fd36f}a{color:#7cc4ff}td.r,th.r{text-align:right;white-space:nowrap}.sc{overflow-x:auto}</style></head><body>
 <h1>공유 캐릭터 현황</h1>
 <p class="sub">전체 ${rows.length} · 사용중 ${used} · 사용가능 ${rows.length - used} · ${kst(now)} 기준 (새로고침하면 최신)</p>
-<div class="sc">${tb(['분류', '캐릭터', '레벨', '상태', '사용자', '시작'], rows.map(r => `<tr><td>${esc(r.g)}</td><td>${esc(tagOf(r))}</td><td>${r.lv || ''}</td><td class="${r.by ? 'on' : 'off'}">${r.by ? '사용중' : '사용가능'}</td><td>${esc(r.by || '')}</td><td>${r.by ? kst(r.t) + ' (' + durKo(now - r.t) + ' 전)' : ''}</td></tr>`))}</div>
+<div class="sc">${tb(['분류', '캐릭터', '레벨', '상태', '사용자', '시작'], rows.map(r => `<tr><td>${esc(r.g)}</td><td>${esc(tagOf(r))}</td><td>${r.lv || ''}</td><td class="${r.by ? 'on' : 'off'}">${r.by ? '사용중' : '사용가능'}</td><td>${who(r.by, r.byid)}</td><td>${r.by ? kst(r.t) + ' (' + durKo(now - r.t) + ' 전)' : ''}</td></tr>`))}</div>
 <h2>사용 기록 · 최근 ${days}일 &nbsp; <span class="sub">${dayLinks}</span></h2>
 <h2>캐릭터별</h2>${tb(['캐릭터', '<span>횟수</span>', '사용 시간'], sum(tagOf).map(([k, o]) => `<tr><td>${esc(k)}</td><td>${o.n}회</td><td>${durKo(o.s)}</td></tr>`))}
-<h2>사람별</h2>${tb(['사용자', '횟수', '사용 시간'], sum(l => l.by || '').map(([k, o]) => `<tr><td>${esc(k)}</td><td>${o.n}회</td><td>${durKo(o.s)}</td></tr>`))}
-<h2>최근 기록 (${Math.min(logs.length, 50)}건)</h2><div class="sc">${tb(['시작', '끝', '캐릭터', '사용자', '시간'], logs.slice(0, 50).map(l => `<tr><td>${kst(l.t0)}</td><td>${kst(l.t1)}</td><td>${esc(tagOf(l))}</td><td>${esc(l.by || '')}${l.forced ? ' <span class="sub">(관리자가 풂)</span>' : ''}</td><td>${durKo(l.t1 - l.t0)}</td></tr>`))}</div>
+<h2>사람별</h2>${tb(['사용자', '횟수', '사용 시간'], sum(l => (l.by || '') + '\u0001' + (l.byid || '')).map(([k, o]) => `<tr><td>${who(...k.split('\u0001'))}</td><td>${o.n}회</td><td>${durKo(o.s)}</td></tr>`))}
+<h2>최근 기록 (${Math.min(logs.length, 50)}건)</h2><div class="sc">${tb(['시작', '끝', '캐릭터', '사용자', '시간'], logs.slice(0, 50).map(l => `<tr><td>${kst(l.t0)}</td><td>${kst(l.t1)}</td><td>${esc(tagOf(l))}</td><td>${who(l.by, l.byid)}${l.forced ? ' <span class="sub">(관리자가 풂)</span>' : ''}</td><td>${durKo(l.t1 - l.t0)}</td></tr>`))}</div>
 <p class="sub">기록은 디스코드 현황판에서 [사용중]을 눌러 풀 때 한 건씩 남아요.</p></body></html>`;
   return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
 }
@@ -221,7 +249,7 @@ function shareMsg(rows, box) {
   };
 }
 const dJson = o => new Response(JSON.stringify(o), { headers: { 'content-type': 'application/json' } });
-const dWho = i => { const m = i.member || {}, u = m.user || i.user || {}; return { name: m.nick || u.global_name || u.username || '누군가', id: String(u.id || '') }; };
+const dWho = i => { const m = i.member || {}, u = m.user || i.user || {}; return { name: m.nick || u.global_name || u.username || '누군가', id: String(u.id || ''), u: String(u.username || '') }; };
 async function discordHandle(req, env, now) {
   const body = await req.text();
   if (!(await discordOk(req, body, dEnv(env, 'DISCORD_PUBLIC_KEY')))) return new Response('bad signature', { status: 401 });
@@ -244,7 +272,7 @@ async function discordHandle(req, env, now) {
         await db.prepare('INSERT INTO share_log (k, name, job, by, byid, t0, t1, forced) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)')
           .bind(k, row.name, row.job || '', row.by, row.byid || '', row.t || now, now, (row.byid && row.byid !== w.id) ? 1 : 0).run();
       }
-      else await db.prepare('UPDATE share SET by = ?2, byid = ?3, t = ?4 WHERE k = ?1').bind(k, w.name, w.id, now).run();
+      else { await db.prepare('UPDATE share SET by = ?2, byid = ?3, t = ?4 WHERE k = ?1').bind(k, w.name, w.id, now).run(); await duserPut(db, w.id, w.u, now); }
     }
     // 버튼이 달린 글이 상자 모양(V2)이면 상자로, 예전 글이면 예전 모양 그대로 고쳐 씀(한 번 V2가 아닌 글은 V2로 못 바꿈)
     const isBox = !!(((i.message && i.message.flags) || 0) & 32768);
@@ -313,13 +341,13 @@ export default {
       const k = url.searchParams.get('key') || '';
       const ok = (env.VIEW_KEY && k === env.VIEW_KEY) || (env.READ_KEY && env.READ_KEY.length >= 8 && k === env.READ_KEY);
       if (!ok) return new Response('no', { status: 403 });
-      return sharePage(env.DB, Math.min(90, Math.max(1, parseInt(url.searchParams.get('days') || '7', 10) || 7)), now, k);
+      return sharePage(env.DB, Math.min(90, Math.max(1, parseInt(url.searchParams.get('days') || '7', 10) || 7)), now, k, env);
     }
     // 설정 점검: 값 자체는 보여 주지 않고 '있는지'와 길이·모양만 알려 줌
     if (url.pathname === '/discord-check') {
       const a = dEnv(env, 'DISCORD_APP_ID'), k = dEnv(env, 'DISCORD_PUBLIC_KEY'), t = dEnv(env, 'DISCORD_BOT_TOKEN');
       const line = (n, v, ok, hint) => n + ': ' + (v ? (ok ? '정상 (' + v.length + '자)' : '모양이 이상해요 (' + v.length + '자) → ' + hint) : '없음 → Cloudflare Settings > Variables and Secrets 에 이 이름으로 넣어 주세요');
-      const txt = ['새 코드: 올라가 있음 (사용현황 웹 판)',
+      const txt = ['새 코드: 올라가 있음 (웹 현황 디코 아이디 판)',
         line('DISCORD_APP_ID', a, /^\d{17,20}$/.test(a), '숫자 17~20자리여야 해요 (General Information 의 Application ID)'),
         line('DISCORD_PUBLIC_KEY', k, /^[0-9a-f]{64}$/i.test(k), '영문·숫자 64자여야 해요 (General Information 의 Public Key)'),
         line('DISCORD_BOT_TOKEN', t, t.length >= 50 && t.split('.').length === 3, '점(.)으로 나뉜 세 부분의 긴 글자여야 해요 (Bot 메뉴의 Token)')].join('\n');
