@@ -349,7 +349,7 @@ export default {
     if (url.pathname === '/discord-check') {
       const a = dEnv(env, 'DISCORD_APP_ID'), k = dEnv(env, 'DISCORD_PUBLIC_KEY'), t = dEnv(env, 'DISCORD_BOT_TOKEN');
       const line = (n, v, ok, hint) => n + ': ' + (v ? (ok ? '정상 (' + v.length + '자)' : '모양이 이상해요 (' + v.length + '자) → ' + hint) : '없음 → Cloudflare Settings > Variables and Secrets 에 이 이름으로 넣어 주세요');
-      const txt = ['새 코드: 올라가 있음 (디스코드 칸 합쳐 보기 판)',
+      const txt = ['새 코드: 올라가 있음 (세로줄 판)',
         line('DISCORD_APP_ID', a, /^\d{17,20}$/.test(a), '숫자 17~20자리여야 해요 (General Information 의 Application ID)'),
         line('DISCORD_PUBLIC_KEY', k, /^[0-9a-f]{64}$/i.test(k), '영문·숫자 64자여야 해요 (General Information 의 Public Key)'),
         line('DISCORD_BOT_TOKEN', t, t.length >= 50 && t.split('.').length === 3, '점(.)으로 나뉜 세 부분의 긴 글자여야 해요 (Bot 메뉴의 Token)')].join('\n');
@@ -674,7 +674,7 @@ for(var i=0;i<hs.length;i++)(function(i){hs[i].style.cursor='pointer';hs[i].oncl
 h1{font-size:20px}table{width:100%;border-collapse:collapse;margin:12px 0}td,th{padding:10px;border-bottom:1px solid #333;text-align:center}
 th{color:#aaa;font-weight:normal;font-size:13px}td:first-child{text-align:left}.big{font-size:26px;font-weight:bold;color:#6fd36f}
 .sub{color:#999;font-size:13px}.dc{color:#8ea1e1;font-size:13px;white-space:nowrap;vertical-align:middle}ul{color:#bbb;font-size:14px}
-.sc{overflow-x:auto}#st{font-size:13px;min-width:640px}#st td,#st th{padding:7px 6px;white-space:nowrap}#st td.l{text-align:left}#st td.o{white-space:normal;min-width:150px;color:inherit;opacity:.85}
+.sc{overflow-x:auto}#st{font-size:13px;min-width:640px}#st td,#st th{padding:7px 6px;white-space:nowrap}#st td,#st th{border-right:1px solid #333}#st td:last-child,#st th:last-child{border-right:0}#st{border:1px solid #333}#st td.l{text-align:left}#st td.o{white-space:normal;min-width:150px;color:inherit;opacity:.85}
 #st tr.r2 td{color:#888}.nc{color:#e8e8e8}.no{color:#f5a546}.nx{color:#888}.on{color:#6fd36f}#st td.hs{font-size:12px}.h1{color:#7cc4ff}.h2{color:#ffd166}.h3{color:#c79bff}.h4{color:#6fd3b0}.h5{color:#ff9e9e}.h0{color:#b8d46f}.hn{color:#777}</style></head><body>
 <h1>LU4 Tools 사용 현황</h1>
 <p>지금 실행 중인 사람: <b style="font-size:22px;color:#6fd36f">${data.livePeople}명</b> <span class="sub">(두 프로그램 합쳐서, 같은 PC는 1명)</span></p>
