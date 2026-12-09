@@ -47,6 +47,8 @@ async function init(db) {
   await db.prepare('CREATE TABLE IF NOT EXISTS clan (k TEXT PRIMARY KEY, name TEXT NOT NULL, del INTEGER DEFAULT 0, t INTEGER)').run();
   // 같은 집 직접 묶기(공유기 값이 다르거나 없는 PC용): id -> 묶음 이름. houseSet
   await db.prepare('CREATE TABLE IF NOT EXISTS house (id TEXT PRIMARY KEY, g TEXT NOT NULL, t INTEGER)').run();
+  // 디스코드 아이디 직접 입력(dname): PC 번호 -> 그 사람의 디스코드 아이디. 현황 프로그램에서 적어 넣음
+  await db.prepare('CREATE TABLE IF NOT EXISTS dname (id TEXT PRIMARY KEY, d TEXT NOT NULL, t INTEGER)').run();
   // shareBoard: 디스코드 공유 캐릭터 현황판. 이름·직업·레벨과 '누가 언제부터 쓰는지'만 저장(계정 ID/비밀번호는 저장하지 않음)
   await db.prepare('CREATE TABLE IF NOT EXISTS share (k TEXT PRIMARY KEY, name TEXT NOT NULL, job TEXT, lv INTEGER, ord INTEGER, by TEXT, byid TEXT, t INTEGER)').run();
   ready = true;
@@ -347,7 +349,7 @@ export default {
     if (url.pathname === '/discord-check') {
       const a = dEnv(env, 'DISCORD_APP_ID'), k = dEnv(env, 'DISCORD_PUBLIC_KEY'), t = dEnv(env, 'DISCORD_BOT_TOKEN');
       const line = (n, v, ok, hint) => n + ': ' + (v ? (ok ? '정상 (' + v.length + '자)' : '모양이 이상해요 (' + v.length + '자) → ' + hint) : '없음 → Cloudflare Settings > Variables and Secrets 에 이 이름으로 넣어 주세요');
-      const txt = ['새 코드: 올라가 있음 (웹 현황 디코 아이디 판)',
+      const txt = ['새 코드: 올라가 있음 (디코 아이디 직접 입력 판)',
         line('DISCORD_APP_ID', a, /^\d{17,20}$/.test(a), '숫자 17~20자리여야 해요 (General Information 의 Application ID)'),
         line('DISCORD_PUBLIC_KEY', k, /^[0-9a-f]{64}$/i.test(k), '영문·숫자 64자여야 해요 (General Information 의 Public Key)'),
         line('DISCORD_BOT_TOKEN', t, t.length >= 50 && t.split('.').length === 3, '점(.)으로 나뉜 세 부분의 긴 글자여야 해요 (Bot 메뉴의 Token)')].join('\n');
@@ -396,6 +398,15 @@ export default {
       const cur = (await env.DB.prepare('SELECT id, g FROM house WHERE id IN (?1, ?2)').bind(id, w).all()).results || [];
       const g = (cur.find(r => r.id === w) || cur.find(r => r.id === id) || {}).g || ('m:' + w);
       for (const x of [id, w]) await env.DB.prepare('INSERT OR REPLACE INTO house (id, g, t) VALUES (?1, ?2, ?3)').bind(x, g, now).run();
+      return new Response('ok', { headers: { 'cache-control': 'no-store' } });
+    }
+    // 디스코드 아이디 적기(비밀키 필요): /dname?key=…&id=PC번호&d=아이디 . d 가 비면 지움
+    if (url.pathname === '/dname') {
+      const id = url.searchParams.get('id') || '';
+      if (!env.VIEW_KEY || url.searchParams.get('key') !== env.VIEW_KEY || !/^[a-f0-9]{16,40}$/.test(id)) return new Response('no', { status: 403 });
+      const d = String(url.searchParams.get('d') || '').replace(/[\u0000-\u001f<>]/g, '').trim().replace(/^@+/, '').slice(0, 40);
+      if (!d) await env.DB.prepare('DELETE FROM dname WHERE id = ?1').bind(id).run();
+      else await env.DB.prepare('INSERT OR REPLACE INTO dname (id, d, t) VALUES (?1, ?2, ?3)').bind(id, d, now).run();
       return new Response('ok', { headers: { 'cache-control': 'no-store' } });
     }
     if (url.pathname === '/mine') {
@@ -519,6 +530,7 @@ export default {
       // 같은 PC가 프로그램마다 이름을 따로 보냄 -> 가장 긴 것(여러 캐릭터가 적힌 것)을 씀
       // 같은 집: 직접 묶은 것(house 표)이 있으면 그것, 없으면 공유기 값. nh = 공유기 값이 없음(자동으로는 못 묶음), hm = 직접 묶음
       const man = {}; for (const r of await q('SELECT id, g FROM house')) man[r.id] = r.g;
+      const dn = {}; for (const r of await q('SELECT id, d FROM dname')) dn[r.id] = r.d;
       const us = (await q("SELECT id, GROUP_CONCAT(COALESCE(name, ''), '|') names, GROUP_CONCAT(app) apps, MAX(last) last, MAX(COALESCE(home, '')) net FROM pings WHERE last >= ?1 GROUP BY id", now - LIVE_SEC))
         .map(u => ({ ...u, nh: u.net ? 0 : 1, hm: man[u.id] ? 1 : 0, net: man[u.id] || u.net || '', name: String(u.names || '').split('|').sort((x, y) => y.length - x.length)[0] || '' }))
         .sort((x, y) => x.name.localeCompare(y.name));
@@ -543,7 +555,7 @@ export default {
       const liveSet = new Set(us.map(u => u.id));
       data.stats = {
         from: useTot.length ? (Math.min(...useTot.map(r => r.d0)) * 86400 - KST) : 0,
-        rows: useTot.map(r => ({ id: r.id, net: netOf[r.id] || '', nh: nhOf[r.id] ? 1 : 0, hm: man[r.id] ? 1 : 0, on: nameOf[r.id] || [], past: (hist[r.id] || []).filter(x => !(nameOf[r.id] || []).some(y => y.toLowerCase() === x.toLowerCase())).slice(0, 8),
+        rows: useTot.map(r => ({ id: r.id, d: dn[r.id] || '', net: netOf[r.id] || '', nh: nhOf[r.id] ? 1 : 0, hm: man[r.id] ? 1 : 0, on: nameOf[r.id] || [], past: (hist[r.id] || []).filter(x => !(nameOf[r.id] || []).some(y => y.toLowerCase() === x.toLowerCase())).slice(0, 8),
           chars: (chars[r.id] || []).slice(0, 9), total: r.t, today: day[r.id] || 0, days: r.dn, last: (seen[r.id] || {}).last || 0, live: liveSet.has(r.id) })).sort((x, y) => y.total - x.total).slice(0, 300)
       };
       // PC별 프로그램 버전(앱마다)과 패치 내용 버전
@@ -552,7 +564,7 @@ export default {
       data.users = us.map(u => {
         const cur = String(u.name || '').split(', ').filter(x => x && !NOT_NAME.test(x));
         const low = new Set(cur.map(x => x.toLowerCase()));
-        return { id: u.id, name: cur.join(', ') || '(이름 확인 전)', on: cur, past: (hist[u.id] || []).filter(x => !low.has(x.toLowerCase())).slice(0, 8),
+        return { id: u.id, d: dn[u.id] || '', name: cur.join(', ') || '(이름 확인 전)', on: cur, past: (hist[u.id] || []).filter(x => !low.has(x.toLowerCase())).slice(0, 8),
           chars: (chars[u.id] || []).slice(0, 9), vers: verOf[u.id] || {}, pd: pdOf[u.id] || '', net: u.net || '', nh: u.nh, hm: u.hm, since: (seen[u.id] || {}).since || 0, today: day[u.id] || 0, total: (tot[u.id] || {}).t || 0, apps: String(u.apps || '').split(',').filter(a => a in APPS), ago: now - u.last, blocked: bset.has(u.id) };
       });
       if (!readOnly) { const cl = await clanList(env); data.clan = cl.list; data.clanEdits = cl.edits; }
@@ -567,14 +579,14 @@ export default {
       if (mr.length >= 2) {
         const on = uniq(mr.flatMap(m => m.on || [])), lowOn = new Set(on.map(x => x.toLowerCase()));
         const dd = await q('SELECT COUNT(DISTINCT d) n FROM use WHERE id IN (' + mr.map((_, i) => '?' + (i + 1)).join(',') + ')', ...mr.map(m => m.id));
-        const row = { id: mr[0].id, ids: mr.map(m => m.id), net: mr[0].net || '', nets: [...new Set(mr.map(m => m.net).filter(x => x))], on, past: uniq(mr.flatMap(m => m.past || [])).filter(x => !lowOn.has(x.toLowerCase())).slice(0, 8), chars: mergeChars(mr),
+        const row = { id: mr[0].id, d: (mr.find(m => m.d) || {}).d || '', ids: mr.map(m => m.id), net: mr[0].net || '', nets: [...new Set(mr.map(m => m.net).filter(x => x))], on, past: uniq(mr.flatMap(m => m.past || [])).filter(x => !lowOn.has(x.toLowerCase())).slice(0, 8), chars: mergeChars(mr),
           total: mr.reduce((x, m) => x + m.total, 0), today: mr.reduce((x, m) => x + m.today, 0), days: (dd[0] && dd[0].n) || Math.max(...mr.map(m => m.days)), last: Math.max(...mr.map(m => m.last || 0)), live: mr.some(m => m.live), merged: true };
         data.stats.rows = [...data.stats.rows.filter(r => !mset.has(r.id)), row].sort((x, y) => y.total - x.total);
       }
       const mu = data.users.filter(u => mset.has(u.id)).sort((a, b) => (a.since || 9e15) - (b.since || 9e15));
       if (mu.length >= 2) {
         const on = uniq(mu.flatMap(m => m.on || [])), lowOn = new Set(on.map(x => x.toLowerCase())), p0 = mu[0];
-        const one = { id: p0.id, ids: mu.map(m => m.id), name: on.join(', ') || '(이름 확인 전)', on, past: uniq(mu.flatMap(m => m.past || [])).filter(x => !lowOn.has(x.toLowerCase())).slice(0, 8), chars: mergeChars(mu),
+        const one = { id: p0.id, d: (mu.find(m => m.d) || {}).d || '', ids: mu.map(m => m.id), name: on.join(', ') || '(이름 확인 전)', on, past: uniq(mu.flatMap(m => m.past || [])).filter(x => !lowOn.has(x.toLowerCase())).slice(0, 8), chars: mergeChars(mu),
           vers: p0.vers, pd: p0.pd, net: p0.net, since: p0.since || 0, today: mu.reduce((x, m) => x + m.today, 0), total: mu.reduce((x, m) => x + m.total, 0),
           apps: [...new Set(mu.flatMap(m => m.apps))], ago: Math.min(...mu.map(m => m.ago)), blocked: mu.some(m => m.blocked), merged: true };
         data.users = [...data.users.filter(u => !mset.has(u.id)), one];
@@ -604,7 +616,7 @@ for (const t of (await clanList(env)).list) clan.add(t.toLowerCase().replace(/[i
         else if (cs.length && cs[0].s > 0) { rep = cs[0].n; others = cs.slice(1).map(c => c.n); }
         const all = [...(r.on || []), ...(r.past || []), ...cs.map(c => c.n)];
         const rank = !all.length ? 2 : (!clan.size || all.some(isClan)) ? 0 : 1;
-        return { nh: r.nh, nets: (r.nets && r.nets.length) ? r.nets : (r.net ? [r.net] : []), rep: rep || '(이름 확인 전)', others: others.join(', '), rank, today: r.today, total: r.total, days: r.days, last: r.live ? 9e15 : r.last, live: r.live, lastTxt: r.live ? '지금' : (r.last ? kst(r.last) : '-') };
+        return { d: r.d || '', nh: r.nh, nets: (r.nets && r.nets.length) ? r.nets : (r.net ? [r.net] : []), rep: rep || '(이름 확인 전)', others: others.join(', '), rank, today: r.today, total: r.total, days: r.days, last: r.live ? 9e15 : r.last, live: r.live, lastTxt: r.live ? '지금' : (r.last ? kst(r.last) : '-') };
       }).sort((a, b) => a.rank - b.rank || b.total - a.total || a.rep.localeCompare(b.rep));
       // houseNo: '같은 집' 칸은 집1 컴1, 집1 컴2 … 로 보여 줌
       // 같은 집(같은 공유기) PC 묶기: 2대 이상인 집에 번호를 주고, 기본 순서에서 같은 집끼리 붙여서 보여 줌
@@ -618,9 +630,9 @@ for (const t of (await clanList(env)).list) clan.add(t.toLowerCase().replace(/[i
       // 이름마다 색을 따로: 혈원 흰색, 비혈원 주황색(명단을 못 받았으면 모두 흰색), 이름 확인 전은 흐리게
       const nm = t => String(t || '').split(', ').filter(x => x).map(x => `<span class="${x === '(이름 확인 전)' ? 'nx' : (!clan.size || isClan(x)) ? 'nc' : 'no'}">${esc(x)}</span>`).join('<span class="nx">, </span>');
       const sumT = recs.reduce((x, r) => x + r.total, 0), sumD = recs.reduce((x, r) => x + r.today, 0);
-      const trs = recs.map((r, i) => `<tr class="r${r.rank}" data-v="${i + 1}|${esc(r.rep.toLowerCase())}|${esc(r.others.toLowerCase())}|${r.today}|${r.total}|${r.days}|${r.last}|${r.house ? r.house * 100 + hmem[r.g].indexOf(r) : 999999}"><td>${i + 1}</td><td class="l">${r.live ? '<span class="on">●</span> ' : ''}${nm(r.rep)}</td><td class="l o">${nm(r.others)}</td><td>${r.today > 0 ? fmt(r.today) : '-'}</td><td>${fmt(r.total)}</td><td>${r.days}일</td><td>${r.lastTxt}</td><td class="hs ${r.house ? 'h' + r.house % 6 : 'hn'}">${r.houseTxt}</td></tr>`).join('');
+      const trs = recs.map((r, i) => `<tr class="r${r.rank}" data-v="${i + 1}|${esc(r.rep.toLowerCase())}|${esc(r.others.toLowerCase())}|${r.today}|${r.total}|${r.days}|${r.last}|${r.house ? r.house * 100 + hmem[r.g].indexOf(r) : 999999}"><td>${i + 1}</td><td class="l">${r.live ? '<span class="on">●</span> ' : ''}${nm(r.rep)}${r.d ? ` <span class="dc">@${esc(r.d)}</span>` : ''}</td><td class="l o">${nm(r.others)}</td><td>${r.today > 0 ? fmt(r.today) : '-'}</td><td>${fmt(r.total)}</td><td>${r.days}일</td><td>${r.lastTxt}</td><td class="hs ${r.house ? 'h' + r.house % 6 : 'hn'}">${r.houseTxt}</td></tr>`).join('');
       statHtml = `<h1 style="margin-top:28px">사용 통계</h1>
-<p class="sub">기록 시작 ${data.stats.from ? kst(data.stats.from).slice(0, 5) : '-'} · PC ${recs.length}대 · 오늘 합계 ${fmt(sumD)} · 전체 합계 ${fmt(sumT)}<br>이름 색: 흰색 = 혈원, 주황색 = 비혈원 · <span class="on">●</span> = 지금 접속 중 · 같은 집 = 같은 공유기를 쓰는 PC 묶음(값 없음 = 공유기 값을 못 읽은 PC) · 현재 캐릭터 = 접속 중이면 지금 하는 캐릭터, 아니면 가장 오래 쓴 캐릭터 · 칸 제목을 누르면 정렬 (NO = 기본 순서)</p>
+<p class="sub">기록 시작 ${data.stats.from ? kst(data.stats.from).slice(0, 5) : '-'} · PC ${recs.length}대 · 오늘 합계 ${fmt(sumD)} · 전체 합계 ${fmt(sumT)}<br>이름 색: 흰색 = 혈원, 주황색 = 비혈원 · <span class="on">●</span> = 지금 접속 중 · 같은 집 = 같은 공유기를 쓰는 PC 묶음(값 없음 = 공유기 값을 못 읽은 PC) · 현재 캐릭터 = 접속 중이면 지금 하는 캐릭터, 아니면 가장 오래 쓴 캐릭터 · <span class="dc">@이름</span> = 디스코드 아이디(현황 프로그램에서 적은 것) · 칸 제목을 누르면 정렬 (NO = 기본 순서)</p>
 <div class="sc"><table id="st"><thead><tr><th>NO</th><th title="접속 중이면 지금 하는 캐릭터, 아니면 가장 오래 한 캐릭터">현재 캐릭터(대표)</th><th>다른 캐릭터</th><th>오늘</th><th>전체</th><th>접속일</th><th>마지막 접속</th><th>같은 집</th></tr></thead><tbody>${trs}</tbody></table></div>
 <script>(function(){var t=document.getElementById('st'),b=t.tBodies[0],hs=t.tHead.rows[0].cells,cur=0,desc=false,names=[];for(var i=0;i<hs.length;i++)names.push(hs[i].textContent);
 function go(c){if(cur===c)desc=!desc;else{cur=c;desc=c>=3;}var rs=[].slice.call(b.rows);rs.sort(function(x,y){var a=x.getAttribute('data-v').split('|'),d=y.getAttribute('data-v').split('|'),p=a[c],q=d[c],r;if(c===1||c===2)r=p<q?-1:p>q?1:0;else r=parseFloat(p)-parseFloat(q);if(desc)r=-r;return r||(parseFloat(a[0])-parseFloat(d[0]));});rs.forEach(function(r){b.appendChild(r);});for(var i=0;i<hs.length;i++)hs[i].textContent=names[i]+(i===c?(desc?' ▼':' ▲'):'');}
@@ -645,7 +657,7 @@ for(var i=0;i<hs.length;i++)(function(i){hs[i].style.cursor='pointer';hs[i].oncl
 <style>body{font-family:system-ui,'Malgun Gothic',sans-serif;background:#16181d;color:#e8e8e8;max-width:${data.stats ? 900 : 560}px;margin:24px auto;padding:0 16px}
 h1{font-size:20px}table{width:100%;border-collapse:collapse;margin:12px 0}td,th{padding:10px;border-bottom:1px solid #333;text-align:center}
 th{color:#aaa;font-weight:normal;font-size:13px}td:first-child{text-align:left}.big{font-size:26px;font-weight:bold;color:#6fd36f}
-.sub{color:#999;font-size:13px}ul{color:#bbb;font-size:14px}
+.sub{color:#999;font-size:13px}.dc{color:#8ea1e1;font-size:12px}ul{color:#bbb;font-size:14px}
 .sc{overflow-x:auto}#st{font-size:13px;min-width:640px}#st td,#st th{padding:7px 6px;white-space:nowrap}#st td.l{text-align:left}#st td.o{white-space:normal;min-width:150px;color:inherit;opacity:.85}
 #st tr.r2 td{color:#888}.nc{color:#e8e8e8}.no{color:#f5a546}.nx{color:#888}.on{color:#6fd36f}#st td.hs{font-size:12px}.h1{color:#7cc4ff}.h2{color:#ffd166}.h3{color:#c79bff}.h4{color:#6fd3b0}.h5{color:#ff9e9e}.h0{color:#b8d46f}.hn{color:#777}</style></head><body>
 <h1>LU4 Tools 사용 현황</h1>
