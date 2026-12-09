@@ -349,7 +349,7 @@ export default {
     if (url.pathname === '/discord-check') {
       const a = dEnv(env, 'DISCORD_APP_ID'), k = dEnv(env, 'DISCORD_PUBLIC_KEY'), t = dEnv(env, 'DISCORD_BOT_TOKEN');
       const line = (n, v, ok, hint) => n + ': ' + (v ? (ok ? '정상 (' + v.length + '자)' : '모양이 이상해요 (' + v.length + '자) → ' + hint) : '없음 → Cloudflare Settings > Variables and Secrets 에 이 이름으로 넣어 주세요');
-      const txt = ['새 코드: 올라가 있음 (디스코드 칸 판)',
+      const txt = ['새 코드: 올라가 있음 (디스코드 합치기 판)',
         line('DISCORD_APP_ID', a, /^\d{17,20}$/.test(a), '숫자 17~20자리여야 해요 (General Information 의 Application ID)'),
         line('DISCORD_PUBLIC_KEY', k, /^[0-9a-f]{64}$/i.test(k), '영문·숫자 64자여야 해요 (General Information 의 Public Key)'),
         line('DISCORD_BOT_TOKEN', t, t.length >= 50 && t.split('.').length === 3, '점(.)으로 나뉜 세 부분의 긴 글자여야 해요 (Bot 메뉴의 Token)')].join('\n');
@@ -402,11 +402,14 @@ export default {
     }
     // 디스코드 아이디 적기(비밀키 필요): /dname?key=…&id=PC번호&d=아이디 . d 가 비면 지움
     if (url.pathname === '/dname') {
-      const id = url.searchParams.get('id') || '';
-      if (!env.VIEW_KEY || url.searchParams.get('key') !== env.VIEW_KEY || !/^[a-f0-9]{16,40}$/.test(id)) return new Response('no', { status: 403 });
+      // id 는 하나 또는 쉼표로 여럿(합쳐진 줄의 PC 전부)
+      const ids = (url.searchParams.get('id') || '').split(',').filter(x => x).slice(0, 20);
+      if (!env.VIEW_KEY || url.searchParams.get('key') !== env.VIEW_KEY || !ids.length || !ids.every(x => /^[a-f0-9]{16,40}$/.test(x))) return new Response('no', { status: 403 });
       const d = String(url.searchParams.get('d') || '').replace(/[\u0000-\u001f<>]/g, '').trim().replace(/^@+/, '').slice(0, 40);
-      if (!d) await env.DB.prepare('DELETE FROM dname WHERE id = ?1').bind(id).run();
-      else await env.DB.prepare('INSERT OR REPLACE INTO dname (id, d, t) VALUES (?1, ?2, ?3)').bind(id, d, now).run();
+      for (const id of ids) {
+        if (!d) await env.DB.prepare('DELETE FROM dname WHERE id = ?1').bind(id).run();
+        else await env.DB.prepare('INSERT OR REPLACE INTO dname (id, d, t) VALUES (?1, ?2, ?3)').bind(id, d, now).run();
+      }
       return new Response('ok', { headers: { 'cache-control': 'no-store' } });
     }
     if (url.pathname === '/mine') {
@@ -575,22 +578,36 @@ export default {
       const mset = new Set(mineIds);
       const uniq = a => { const seenL = new Set(), o = []; for (const x of a) { const k = String(x).toLowerCase(); if (x && !seenL.has(k)) { seenL.add(k); o.push(x); } } return o; };
       const mergeChars = list => { const cm = new Map(); for (const m of list) for (const c of (m.chars || [])) if (c && c.n) cm.set(c.n, (cm.get(c.n) || 0) + (c.s || 0)); return [...cm].map(([n, s]) => ({ n, s })).sort((a, b) => b.s - a.s).slice(0, 9); };
-      const mr = data.stats.rows.filter(r => mset.has(r.id)).sort((a, b) => b.total - a.total);
-      if (mr.length >= 2) {
-        const on = uniq(mr.flatMap(m => m.on || [])), lowOn = new Set(on.map(x => x.toLowerCase()));
-        const dd = await q('SELECT COUNT(DISTINCT d) n FROM use WHERE id IN (' + mr.map((_, i) => '?' + (i + 1)).join(',') + ')', ...mr.map(m => m.id));
-        const row = { id: mr[0].id, d: (mr.find(m => m.d) || {}).d || '', ids: mr.map(m => m.id), net: mr[0].net || '', nets: [...new Set(mr.map(m => m.net).filter(x => x))], on, past: uniq(mr.flatMap(m => m.past || [])).filter(x => !lowOn.has(x.toLowerCase())).slice(0, 8), chars: mergeChars(mr),
-          total: mr.reduce((x, m) => x + m.total, 0), today: mr.reduce((x, m) => x + m.today, 0), days: (dd[0] && dd[0].n) || Math.max(...mr.map(m => m.days)), last: Math.max(...mr.map(m => m.last || 0)), live: mr.some(m => m.live), merged: true };
-        data.stats.rows = [...data.stats.rows.filter(r => !mset.has(r.id)), row].sort((x, y) => y.total - x.total);
-      }
-      const mu = data.users.filter(u => mset.has(u.id)).sort((a, b) => (a.since || 9e15) - (b.since || 9e15));
-      if (mu.length >= 2) {
+      // 여러 줄을 한 줄로 합치는 공통 함수(mergeFn). 내 PC 합치기와 '같은 디스코드 아이디 합치기'가 같이 씀
+      const idsOf = m => (m.ids && m.ids.length) ? m.ids : [m.id];
+      const mergeStat = async (mr, flag) => {
+        mr = [...mr].sort((a, b) => b.total - a.total);
+        const ids = [...new Set(mr.flatMap(idsOf))];
+        // 지금 접속 중인 PC가 있으면 '지금 캐릭터'는 그 PC들 것만. 꺼져 있는 PC의 이름은 '다른 캐릭터'로
+        const liveM = mr.filter(m => m.live), offOn = liveM.length ? mr.filter(m => !m.live).flatMap(m => m.on || []) : [];
+        const on = uniq((liveM.length ? liveM : mr).flatMap(m => m.on || [])), lowOn = new Set(on.map(x => x.toLowerCase()));
+        const dd = await q('SELECT COUNT(DISTINCT d) n FROM use WHERE id IN (' + ids.map((_, i) => '?' + (i + 1)).join(',') + ')', ...ids);
+        return { id: mr[0].id, d: (mr.find(m => m.d) || {}).d || '', ids, net: mr[0].net || '', nets: [...new Set(mr.flatMap(m => (m.nets && m.nets.length) ? m.nets : [m.net]).filter(x => x))], nh: mr.every(m => m.nh) ? 1 : 0, hm: mr.some(m => m.hm) ? 1 : 0,
+          on, past: uniq([...offOn, ...mr.flatMap(m => m.past || [])]).filter(x => !lowOn.has(x.toLowerCase())).slice(0, 8), chars: mergeChars(mr),
+          total: mr.reduce((x, m) => x + m.total, 0), today: mr.reduce((x, m) => x + m.today, 0), days: (dd[0] && dd[0].n) || Math.max(...mr.map(m => m.days)), last: Math.max(...mr.map(m => m.last || 0)), live: mr.some(m => m.live), ...flag };
+      };
+      const mergeUser = (mu, flag) => {
+        mu = [...mu].sort((a, b) => (a.since || 9e15) - (b.since || 9e15));
         const on = uniq(mu.flatMap(m => m.on || [])), lowOn = new Set(on.map(x => x.toLowerCase())), p0 = mu[0];
-        const one = { id: p0.id, d: (mu.find(m => m.d) || {}).d || '', ids: mu.map(m => m.id), name: on.join(', ') || '(이름 확인 전)', on, past: uniq(mu.flatMap(m => m.past || [])).filter(x => !lowOn.has(x.toLowerCase())).slice(0, 8), chars: mergeChars(mu),
-          vers: p0.vers, pd: p0.pd, net: p0.net, since: p0.since || 0, today: mu.reduce((x, m) => x + m.today, 0), total: mu.reduce((x, m) => x + m.total, 0),
-          apps: [...new Set(mu.flatMap(m => m.apps))], ago: Math.min(...mu.map(m => m.ago)), blocked: mu.some(m => m.blocked), merged: true };
-        data.users = [...data.users.filter(u => !mset.has(u.id)), one];
-      }
+        return { id: p0.id, d: (mu.find(m => m.d) || {}).d || '', ids: [...new Set(mu.flatMap(idsOf))], name: on.join(', ') || '(이름 확인 전)', on, past: uniq(mu.flatMap(m => m.past || [])).filter(x => !lowOn.has(x.toLowerCase())).slice(0, 8), chars: mergeChars(mu),
+          vers: p0.vers, pd: p0.pd, net: p0.net, nh: p0.nh, hm: p0.hm, since: p0.since || 0, today: mu.reduce((x, m) => x + m.today, 0), total: mu.reduce((x, m) => x + m.total, 0),
+          apps: [...new Set(mu.flatMap(m => m.apps))], ago: Math.min(...mu.map(m => m.ago)), blocked: mu.some(m => m.blocked), ...flag };
+      };
+      const mr = data.stats.rows.filter(r => mset.has(r.id));
+      if (mr.length >= 2) data.stats.rows = [...data.stats.rows.filter(r => !mset.has(r.id)), await mergeStat(mr, { merged: true })].sort((x, y) => y.total - x.total);
+      const mu = data.users.filter(u => mset.has(u.id));
+      if (mu.length >= 2) data.users = [...data.users.filter(u => !mset.has(u.id)), mergeUser(mu, { merged: true })];
+      // 같은 디스코드 아이디 합치기(dMerge): 디스코드 아이디가 같은 줄(한 사람이 쓰는 여러 PC)은 한 줄로. 시간은 더하고 접속일은 겹치는 날을 한 번만 셈. dm = 이렇게 합쳐진 줄
+      const dKey = r => String(r.d || '').trim().toLowerCase();
+      const byD = rows => { const m = new Map(); for (const r of rows) { const k = dKey(r); if (k) m.set(k, [...(m.get(k) || []), r]); } return [...m.values()].filter(v => v.length >= 2); };
+      for (const grp of byD(data.stats.rows)) { const gs = new Set(grp); data.stats.rows = [...data.stats.rows.filter(r => !gs.has(r)), await mergeStat(grp, { dm: true, ...(grp.some(m => m.merged) ? { merged: true } : {}) })]; }
+      data.stats.rows.sort((x, y) => y.total - x.total);
+      for (const grp of byD(data.users)) { const gs = new Set(grp); data.users = [...data.users.filter(u => !gs.has(u)), mergeUser(grp, { dm: true, ...(grp.some(m => m.merged) ? { merged: true } : {}) })]; }
     }
 
     if (url.pathname === '/json') {
