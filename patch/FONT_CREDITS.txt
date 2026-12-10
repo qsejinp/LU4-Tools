@@ -1,0 +1,8 @@
+대미지 표시 글꼴 그림에 쓴 공개 글꼴
+
+- 숫자 0~9: DSEG7 Classic Bold (keshikan) - SIL Open Font License 1.1
+  https://github.com/keshikan/DSEG
+- 영문 대문자 A~Z: Michroma (The Michroma Project Authors) - SIL Open Font License 1.1
+  https://github.com/googlefonts/Michroma-font
+
+두 글꼴의 글자 모양을 굵기와 크기를 조절해 그림으로 그려 넣었습니다.
