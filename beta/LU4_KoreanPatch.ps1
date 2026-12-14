@@ -3,7 +3,7 @@
 #  -Bc    : 방송용 아이콘으로 켠 경우. 대미지 표시·지도·피로시스템 변경을 뺀 패치를 넣음
 #  -Watch : 윈도우 시작 때 뒤에서 켜 두는 모드. LU4 게임이 실행 중일 때만 사용 현황 신호를 보내고, 패치가 지워졌으면 알려 줌
 param([switch]$Watch, [switch]$Bc)
-$Ver = '20261205.1630'
+$Ver = '20261214.1900'
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -213,6 +213,37 @@ function Install-Patch($root, $m) {
   }
   $cfg.files = $names; $cfg.pver = [string]$m.ver; Save-Cfg
   Log ('패치 넣음: ' + $m.ver + ' -> ' + $pk)
+}
+
+# ---------- 덧붙임 패치(소환수 숨기기 등): 켜 둔 PC 에서만 한글패치와 함께 넣음. addons ----------
+# 켜기: %LOCALAPPDATA%\LU4_Tools\addon_<이름표>.txt 파일이 있으면 켜진 것(각 도구의 설치/제거가 만들고 지움). 런처가 지워도 아이콘을 누를 때마다 다시 넣고, 새 판이 올라오면 바꿔 넣음
+function Sync-Addons($root) {
+  $on = @(Get-ChildItem $Data -Filter 'addon_*.txt' -File -ErrorAction SilentlyContinue | ForEach-Object { $_.BaseName.Substring(6).ToLower() } | Where-Object { $_ -match '^[a-z0-9]{2,20}$' })
+  if (-not $on.Count) { return '' }
+  $pk = Paks-Of $root; $ac = Join-Path $Cache 'addon'
+  if (-not (Test-Path $ac)) { New-Item -ItemType Directory -Path $ac -Force | Out-Null }
+  $t = Get-Text ($Raw + 'addon/manifest.txt')
+  $put = 0; $busy = $false
+  foreach ($ln in ($t -split "`n")) {
+    $ln = $ln.Trim()
+    if ($ln -notmatch '^file=([a-z0-9]{2,20})\|(LU4-[A-Za-z0-9_\-]+\.(?:pak|ucas|utoc))\|(\d+)\|([0-9A-Fa-f]{64})$') { continue }
+    $id = $Matches[1]; $name = $Matches[2]; $size = [int64]$Matches[3]; $sha = $Matches[4].ToUpper()
+    if ($on -notcontains $id -or $name -match '^LU4-Korean') { continue }
+    $to = Join-Path $pk $name
+    if ((Test-Path $to) -and (Get-Item $to).Length -eq $size) { $h = ''; try { $h = Sha256 $to } catch {}; if (-not $h -or $h -eq $sha) { continue } }
+    if (Game-Running) { $busy = $true; continue }
+    $cf = Join-Path $ac $name
+    if (-not ((Test-Path $cf) -and (Get-Item $cf).Length -eq $size -and (Sha256 $cf) -eq $sha)) {
+      $wc = New-Object System.Net.WebClient
+      try { $wc.DownloadFile([Uri]($Raw + 'addon/' + $name), $cf) } finally { $wc.Dispose() }
+      if ((Get-Item $cf).Length -ne $size -or (Sha256 $cf) -ne $sha) { Remove-Item $cf -Force; throw ('받은 파일이 올바르지 않아요: ' + $name) }
+    }
+    $tt = $to + '.tmp'; Copy-Item $cf $tt -Force; if (Test-Path $to) { Remove-Item $to -Force }; Move-Item $tt $to -Force
+    $put++; Log ('덧붙임 패치 넣음: ' + $id + ' / ' + $name)
+  }
+  if ($put) { return "`n소환수 숨기기도 넣었어요." }
+  if ($busy) { Log '덧붙임 패치: 게임이 켜져 있어서 넣지 못함' }
+  return ''
 }
 
 # ---------- 사용 현황 신호 ----------
@@ -606,6 +637,7 @@ try {
     if ($go) { try { Install-Patch $root $man } finally { Close-Progress }; $note = '한글패치를 넣었어요.' }
     else { $note = '한글패치를 넣지 않았어요. (새 패치 작업 중)' }
   }
+  try { $note += (Sync-Addons $root) } catch { Log ('덧붙임 패치 실패: ' + $_.Exception.Message) }
   Start-Watcher
   Send-Live $root
   # 런처 켜기(게임/런처가 이미 켜져 있으면 그대로 둠)
@@ -613,7 +645,7 @@ try {
   $started = $false
   if (-not (Game-Running) -and -not @(Get-Process -Name 'EGlobalLauncher' -ErrorAction SilentlyContinue).Count -and (Test-Path $lch)) { Start-Process -FilePath $lch -WorkingDirectory (Split-Path $lch -Parent); $started = $true }
   # 잠깐 보였다 사라지는 안내
-  $t = New-Object System.Windows.Forms.Form; $t.FormBorderStyle = 'None'; $t.StartPosition = 'CenterScreen'; $t.TopMost = $true; $t.ShowInTaskbar = $false; $t.BackColor = [System.Drawing.Color]::FromArgb(28, 30, 36); $t.ClientSize = New-Object System.Drawing.Size 380, 74
+  $t = New-Object System.Windows.Forms.Form; $t.FormBorderStyle = 'None'; $t.StartPosition = 'CenterScreen'; $t.TopMost = $true; $t.ShowInTaskbar = $false; $t.BackColor = [System.Drawing.Color]::FromArgb(28, 30, 36); $t.ClientSize = New-Object System.Drawing.Size 380, 96
   $l = New-Object System.Windows.Forms.Label; $l.Dock = 'Fill'; $l.TextAlign = 'MiddleCenter'; $l.ForeColor = [System.Drawing.Color]::White; $l.Font = New-Object System.Drawing.Font '맑은 고딕', 11
   $l.Text = $note + $(if ($started) { "`n게임 런처를 켜요." } else { '' }); $t.Controls.Add($l)
   $tm = New-Object System.Windows.Forms.Timer; $tm.Interval = 2500; $tm.Add_Tick({ $tm.Stop(); $t.Close() }); $tm.Start()
