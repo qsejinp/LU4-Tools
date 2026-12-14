@@ -3,7 +3,7 @@
 #  -Bc    : 방송용 아이콘으로 켠 경우. 대미지 표시·지도·피로시스템 변경을 뺀 패치를 넣음
 #  -Watch : 윈도우 시작 때 뒤에서 켜 두는 모드. LU4 게임이 실행 중일 때만 사용 현황 신호를 보내고, 패치가 지워졌으면 알려 줌
 param([switch]$Watch, [switch]$Bc)
-$Ver = '20261214.1900'
+$Ver = '20261214.2210'
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -125,6 +125,8 @@ function Game-Running { return [bool](Game-Procs).Count }
 # ---------- 패치 목록(manifest) / 설치 여부 ----------
 function Get-Manifest {
   if ($Watch) { Set-PatchKind (Read-PatchKind) }
+  # 시험용 패치: patch_test.txt 가 있는 PC(만든 사람)는 배포 전 패치(patch_test/)를 받음
+  if (Test-Path (Join-Path $Data 'patch_test.txt')) { $script:PDir = 'patch_test/' }
   $t = Get-Text ($Raw + $PDir + 'manifest.txt')
   $m = @{ ver = ''; game = 0; files = @() }   # game: 이 패치가 맞는 게임 버전
   foreach ($ln in ($t -split "`n")) {
