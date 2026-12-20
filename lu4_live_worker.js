@@ -24,8 +24,6 @@ async function init(db) {
   // 날짜별 사용 기록(한국 시간 날짜 번호): 어제/이번 주를 세기 위함
   await db.prepare('CREATE TABLE IF NOT EXISTS days (id TEXT NOT NULL, app TEXT NOT NULL, d INTEGER NOT NULL, PRIMARY KEY (id, app, d))').run();
   // 처음 한 번: 예전 기록(처음/마지막 신호 날짜)으로 채워 둠
-  await db.prepare('INSERT OR IGNORE INTO days (id, app, d) SELECT id, app, CAST((last + ?1) / 86400 AS INTEGER) FROM pings').bind(KST).run();
-  await db.prepare('INSERT OR IGNORE INTO days (id, app, d) SELECT id, app, CAST((first + ?1) / 86400 AS INTEGER) FROM pings').bind(KST).run();
   // 차단한 PC(고유 번호): 한글패치를 새로 받거나 다시 넣지 못하게
   await db.prepare('CREATE TABLE IF NOT EXISTS blocks (id TEXT PRIMARY KEY, t INTEGER)').run();
   // 한 사람의 PC 여러 대(집·회사)를 한 줄로 합쳐 보기 위한 표시. minePc
@@ -42,7 +40,6 @@ async function init(db) {
   await db.prepare('CREATE TABLE IF NOT EXISTS delnames (id TEXT NOT NULL, name TEXT NOT NULL, t INTEGER, PRIMARY KEY (id, name))').run();
   // 같은 집 묶기: 공유기 기준 값(home). 예전에 접속 주소로 만들던 값(net)은 지움
   try { await db.prepare('ALTER TABLE pings ADD COLUMN home TEXT').run(); } catch (e) { /* 이미 있음 */ }
-  try { await db.prepare("UPDATE pings SET net = NULL WHERE net IS NOT NULL").run(); } catch (e) {}
   // 혈맹원 명단 고침(추가·삭제): GitHub의 기본 명단에 더하거나 뺌. del=1 이면 명단에서 뺌. clanEdit
   await db.prepare('CREATE TABLE IF NOT EXISTS clan (k TEXT PRIMARY KEY, name TEXT NOT NULL, del INTEGER DEFAULT 0, t INTEGER)').run();
   // 같은 집 직접 묶기(공유기 값이 다르거나 없는 PC용): id -> 묶음 이름. houseSet
@@ -51,7 +48,32 @@ async function init(db) {
   await db.prepare('CREATE TABLE IF NOT EXISTS dname (id TEXT PRIMARY KEY, d TEXT NOT NULL, t INTEGER)').run();
   // shareBoard: 디스코드 공유 캐릭터 현황판. 이름·직업·레벨과 '누가 언제부터 쓰는지'만 저장(계정 ID/비밀번호는 저장하지 않음)
   await db.prepare('CREATE TABLE IF NOT EXISTS share (k TEXT PRIMARY KEY, name TEXT NOT NULL, job TEXT, lv INTEGER, ord INTEGER, by TEXT, byid TEXT, t INTEGER)').run();
+  // 읽는 줄 수 줄이기(rowSave): 날짜·마지막 신호 시각으로 바로 찾게 색인을 둠 -> 표 전체를 훑지 않음
+  for (const sql of ['CREATE INDEX IF NOT EXISTS days_d ON days (d, app, id)', 'CREATE INDEX IF NOT EXISTS pings_last ON pings (last)', 'CREATE INDEX IF NOT EXISTS use_d ON use (d)', KV_SQL]) {
+    try { await db.prepare(sql).run(); } catch (e) { /* 색인이 없어도 돌아감 */ }
+  }
   ready = true;
+}
+
+// 계산해 둔 결과를 잠깐 보관(rowSave): 같은 화면을 30초마다 다시 열어도 표를 다시 읽지 않게. 서버 메모리 + kv 표(1줄 읽기)
+const KV_SQL = 'CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT, t INTEGER)';
+const MEMO = new Map();
+async function memo(db, k, ttl, now, fn) {
+  const m = MEMO.get(k);
+  if (m && now - m.t < ttl && now >= m.t) return m.v;
+  try {
+    const r = await db.prepare('SELECT v, t FROM kv WHERE k = ?1').bind(k).first();
+    if (r && now - r.t < ttl && now >= r.t) { const v = JSON.parse(r.v); MEMO.set(k, { v, t: r.t }); return v; }
+  } catch (e) { /* 보관 표를 못 읽으면 그냥 새로 계산 */ }
+  const v = await fn();
+  MEMO.set(k, { v, t: now });
+  try { await db.prepare('INSERT OR REPLACE INTO kv (k, v, t) VALUES (?1, ?2, ?3)').bind(k, JSON.stringify(v), now).run(); } catch (e) {}
+  return v;
+}
+// 관리(차단·이름 지우기 등)를 한 직후에는 보관해 둔 화면을 버림 -> 바로 반영
+async function memoBust(db) {
+  for (const k of [...MEMO.keys()]) if (k.startsWith('data:')) MEMO.delete(k);
+  try { await db.prepare("DELETE FROM kv WHERE k LIKE 'data:%'").run(); } catch (e) {}
 }
 
 // 혈맹원 명단: GitHub의 기본 명단 + 서버에서 추가한 이름 - 서버에서 뺀 이름
@@ -349,7 +371,7 @@ export default {
     if (url.pathname === '/discord-check') {
       const a = dEnv(env, 'DISCORD_APP_ID'), k = dEnv(env, 'DISCORD_PUBLIC_KEY'), t = dEnv(env, 'DISCORD_BOT_TOKEN');
       const line = (n, v, ok, hint) => n + ': ' + (v ? (ok ? '정상 (' + v.length + '자)' : '모양이 이상해요 (' + v.length + '자) → ' + hint) : '없음 → Cloudflare Settings > Variables and Secrets 에 이 이름으로 넣어 주세요');
-      const txt = ['새 코드: 올라가 있음 (세로줄 판)',
+      const txt = ['새 코드: 올라가 있음 (읽기 절약 판)',
         line('DISCORD_APP_ID', a, /^\d{17,20}$/.test(a), '숫자 17~20자리여야 해요 (General Information 의 Application ID)'),
         line('DISCORD_PUBLIC_KEY', k, /^[0-9a-f]{64}$/i.test(k), '영문·숫자 64자여야 해요 (General Information 의 Public Key)'),
         line('DISCORD_BOT_TOKEN', t, t.length >= 50 && t.split('.').length === 3, '점(.)으로 나뉜 세 부분의 긴 글자여야 해요 (Bot 메뉴의 Token)')].join('\n');
@@ -360,6 +382,7 @@ export default {
       return discordSetup(env);
     }
 
+    if (['/block', '/clanset', '/house', '/dname', '/mine', '/delname', '/delpc'].includes(url.pathname) && env.VIEW_KEY && url.searchParams.get('key') === env.VIEW_KEY) await memoBust(env.DB);
     const isBlocked = async id => !!(await env.DB.prepare('SELECT 1 x FROM blocks WHERE id = ?1').bind(id).first());
     // 프로그램이 "이 PC가 차단됐는지" 물어봄
     if (url.pathname === '/check') {
@@ -505,31 +528,35 @@ export default {
     }
 
     // 숫자만 (JSON)
+    // rowSave: 계산 결과를 2분 보관(열람 권한별로 따로). 무거운 합계(이번 주·전체·누적 시간·이름 목록)는 15분 보관
+    const key = url.searchParams.get('key') || '';
+    // 보기 전용 키(READ_KEY): 웹 화면만 열림. 차단·삭제·합치기(/block /delname /delpc /mine)와 /json 은 안 됨 -> 다른 사람에게 줘도 보기만 가능. readOnlyKey
+    const readOnly = !!(env.READ_KEY && env.READ_KEY.length >= 8 && key === env.READ_KEY && env.READ_KEY !== env.VIEW_KEY && url.pathname !== '/json');
+    const fullKey = !!(env.VIEW_KEY && key === env.VIEW_KEY);
+    const slow = (k, fn) => memo(env.DB, 'slow:' + k, 900, now, fn);
+    const pack = await memo(env.DB, 'data:' + (fullKey ? 'full' : readOnly ? 'ro' : 'pub'), 120, now, async () => {
     const dToday = Math.floor((now + KST) / 86400);
     const dWeek = dToday - ((dToday + 3) % 7);   // 이번 주 월요일(한국 시간)
     const q = async (sql, ...a) => (await env.DB.prepare(sql).bind(...a).all()).results;
     const live = await q('SELECT app, COUNT(*) n FROM pings WHERE last >= ?1 GROUP BY app', now - LIVE_SEC);
     const today = await q('SELECT app, COUNT(*) n FROM days WHERE d = ?1 GROUP BY app', dToday);
     const yday = await q('SELECT app, COUNT(*) n FROM days WHERE d = ?1 GROUP BY app', dToday - 1);
-    const week = await q('SELECT app, COUNT(DISTINCT id) n FROM days WHERE d >= ?1 GROUP BY app', dWeek);
-    const total = await q('SELECT app, COUNT(*) n FROM pings GROUP BY app');
+    const week = await slow('week', () => q('SELECT app, COUNT(DISTINCT id) n FROM days WHERE d >= ?1 GROUP BY app', dWeek));
+    const total = await slow('total', () => q('SELECT app, COUNT(*) n FROM pings GROUP BY app'));
     const people = await q('SELECT COUNT(DISTINCT id) n FROM pings WHERE last >= ?1', now - LIVE_SEC);
     const vers = await q('SELECT app, ver, COUNT(*) n FROM pings WHERE last >= ?1 GROUP BY app, ver ORDER BY ver DESC', now - LIVE_SEC);
     // 최근 3일 안에 켠 PC 전체의 '마지막으로 켰을 때' 버전(꺼져 있는 PC 포함). versRecent
-    const versRecent = await q('SELECT app, ver, COUNT(*) n, MAX(last) last FROM pings WHERE last >= ?1 GROUP BY app, ver ORDER BY app DESC, ver DESC', now - 3 * 86400);
+    const versRecent = await slow('versRecent', () => q('SELECT app, ver, COUNT(*) n, MAX(last) last FROM pings WHERE last >= ?1 GROUP BY app, ver ORDER BY app DESC, ver DESC', now - 3 * 86400));
     const pick = (rows, app) => (rows.find(r => r.app === app) || { n: 0 }).n;
     const data = {};
     for (const a in APPS) data[a] = { live: pick(live, a), today: pick(today, a), yday: pick(yday, a), week: pick(week, a), total: pick(total, a) };
     data.livePeople = people[0] ? people[0].n : 0;
     // 게임 버전: 최근 7일 동안 한글패치 프로그램이 알려 준 값 중 가장 높은 것 / 올려 둔 패치가 맞는 게임 버전
-    const gm = await q("SELECT MAX(gv) g, MAX(pv) p FROM pings WHERE app = 'patch' AND last >= ?1", now - 7 * 86400);
+    const gm = await slow('gm', () => q("SELECT MAX(gv) g, MAX(pv) p FROM pings WHERE app = 'patch' AND last >= ?1", now - 7 * 86400));
     data.game = { ver: (gm[0] && gm[0].g) || 0, patchFor: (gm[0] && gm[0].p) || 0 };
     data.game.updated = data.game.ver > 0 && data.game.patchFor > 0 && data.game.ver !== data.game.patchFor;
     // 캐릭터 이름 목록: 비밀키가 맞을 때만
-    const key = url.searchParams.get('key') || '';
-    // 보기 전용 키(READ_KEY): 웹 화면만 열림. 차단·삭제·합치기(/block /delname /delpc /mine)와 /json 은 안 됨 -> 다른 사람에게 줘도 보기만 가능. readOnlyKey
-    const readOnly = !!(env.READ_KEY && env.READ_KEY.length >= 8 && key === env.READ_KEY && env.READ_KEY !== env.VIEW_KEY && url.pathname !== '/json');
-    if ((env.VIEW_KEY && key === env.VIEW_KEY) || readOnly) {
+    if (fullKey || readOnly) {
       // 같은 PC가 프로그램마다 이름을 따로 보냄 -> 가장 긴 것(여러 캐릭터가 적힌 것)을 씀
       // 같은 집: 직접 묶은 것(house 표)이 있으면 그것, 없으면 공유기 값. nh = 공유기 값이 없음(자동으로는 못 묶음), hm = 직접 묶음
       const man = {}; for (const r of await q('SELECT id, g FROM house')) man[r.id] = r.g;
@@ -541,18 +568,18 @@ export default {
       const bset = new Set(bl.map(b => b.id));
       // PC별로 예전에 쓴 이름(최근 30일, 지금 쓰는 이름 제외, 최근 순 8개까지)
       // 쓴 시간이 많은 이름부터(시간 기록이 없던 예전 이름은 최근 순)
-      const hs = await q('SELECT id, name, COALESCE(sec, 0) sec FROM names WHERE last >= ?1 ORDER BY COALESCE(sec, 0) DESC, last DESC', now - HIST_SEC);
+      const hs = await slow('names', () => q('SELECT id, name, COALESCE(sec, 0) sec FROM names WHERE last >= ?1 ORDER BY COALESCE(sec, 0) DESC, last DESC', now - HIST_SEC));
       const hist = {};
       const chars = {};   // PC별 캐릭터 목록 [{ n: 이름, s: 쓴 시간(초) }], 시간 많은 순 -> 첫 번째가 대표 이름
       for (const h of hs) { if (NOT_NAME.test(h.name)) continue; (hist[h.id] = hist[h.id] || []).push(h.name); (chars[h.id] = chars[h.id] || []).push({ n: h.name, s: h.sec }); }
       // 접속 시간 통계
       const seenRows = await q('SELECT id, last, since FROM seen');
       const seen = {}; for (const r of seenRows) seen[r.id] = r;
-      const useTot = await q('SELECT id, SUM(sec) t, COUNT(*) dn, MIN(d) d0 FROM use GROUP BY id');
+      const useTot = await slow('useTot', () => q('SELECT id, SUM(sec) t, COUNT(*) dn, MIN(d) d0 FROM use GROUP BY id'));
       const tot = {}; for (const r of useTot) tot[r.id] = r;
       const useDay = await q('SELECT id, sec FROM use WHERE d = ?1', dToday);
       const day = {}; for (const r of useDay) day[r.id] = r.sec;
-      const allNames = await q("SELECT id, GROUP_CONCAT(COALESCE(name, ''), '|') names, MAX(COALESCE(home, '')) net FROM pings GROUP BY id");
+      const allNames = await slow('allNames', () => q("SELECT id, GROUP_CONCAT(COALESCE(name, ''), '|') names, MAX(COALESCE(home, '')) net FROM pings GROUP BY id"));
       const netOf = {}, nhOf = {}; for (const r of allNames) { netOf[r.id] = man[r.id] || r.net || ''; nhOf[r.id] = r.net ? 0 : 1; }   // 같은 집 묶기용(웹 통계 표의 '집' 칸). houseCol
       const nameOf = {}; for (const r of allNames) nameOf[r.id] = String(r.names || '').split('|').sort((x, y) => y.length - x.length)[0].split(', ').filter(x => x && !NOT_NAME.test(x));
       const liveSet = new Set(us.map(u => u.id));
@@ -603,6 +630,9 @@ export default {
       const mu = data.users.filter(u => mset.has(u.id));
       if (mu.length >= 2) data.users = [...data.users.filter(u => !mset.has(u.id)), mergeUser(mu, { merged: true })];
     }
+    return { data, versRecent, vers };
+    });
+    const data = pack.data, versRecent = pack.versRecent, vers = pack.vers;
 
     if (url.pathname === '/json') {
       return new Response(JSON.stringify(data), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
