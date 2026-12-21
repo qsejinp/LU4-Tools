@@ -49,7 +49,7 @@ async function init(db) {
   // shareBoard: 디스코드 공유 캐릭터 현황판. 이름·직업·레벨과 '누가 언제부터 쓰는지'만 저장(계정 ID/비밀번호는 저장하지 않음)
   await db.prepare('CREATE TABLE IF NOT EXISTS share (k TEXT PRIMARY KEY, name TEXT NOT NULL, job TEXT, lv INTEGER, ord INTEGER, by TEXT, byid TEXT, t INTEGER)').run();
   // 읽는 줄 수 줄이기(rowSave): 날짜·마지막 신호 시각으로 바로 찾게 색인을 둠 -> 표 전체를 훑지 않음
-  for (const sql of ['CREATE INDEX IF NOT EXISTS days_d ON days (d, app, id)', 'CREATE INDEX IF NOT EXISTS pings_last ON pings (last)', 'CREATE INDEX IF NOT EXISTS use_d ON use (d)', KV_SQL]) {
+  for (const sql of ['CREATE INDEX IF NOT EXISTS days_d ON days (d, app, id)', 'CREATE INDEX IF NOT EXISTS pings_last ON pings (last)', 'CREATE INDEX IF NOT EXISTS use_d ON use (d)', 'CREATE INDEX IF NOT EXISTS seen_last ON seen (last)', KV_SQL]) {
     try { await db.prepare(sql).run(); } catch (e) { /* 색인이 없어도 돌아감 */ }
   }
   ready = true;
@@ -371,7 +371,7 @@ export default {
     if (url.pathname === '/discord-check') {
       const a = dEnv(env, 'DISCORD_APP_ID'), k = dEnv(env, 'DISCORD_PUBLIC_KEY'), t = dEnv(env, 'DISCORD_BOT_TOKEN');
       const line = (n, v, ok, hint) => n + ': ' + (v ? (ok ? '정상 (' + v.length + '자)' : '모양이 이상해요 (' + v.length + '자) → ' + hint) : '없음 → Cloudflare Settings > Variables and Secrets 에 이 이름으로 넣어 주세요');
-      const txt = ['새 코드: 올라가 있음 (읽기 절약 판)',
+      const txt = ['새 코드: 올라가 있음 (읽기 절약 판 2)',
         line('DISCORD_APP_ID', a, /^\d{17,20}$/.test(a), '숫자 17~20자리여야 해요 (General Information 의 Application ID)'),
         line('DISCORD_PUBLIC_KEY', k, /^[0-9a-f]{64}$/i.test(k), '영문·숫자 64자여야 해요 (General Information 의 Public Key)'),
         line('DISCORD_BOT_TOKEN', t, t.length >= 50 && t.split('.').length === 3, '점(.)으로 나뉜 세 부분의 긴 글자여야 해요 (Bot 메뉴의 Token)')].join('\n');
@@ -528,23 +528,27 @@ export default {
     }
 
     // 숫자만 (JSON)
-    // rowSave: 계산 결과를 2분 보관(열람 권한별로 따로). 무거운 합계(이번 주·전체·누적 시간·이름 목록)는 15분 보관
+    // rowSave: 계산 결과를 20초 보관(열람 권한별로 따로). 지금 접속 중인 것은 매번 새로 읽고, 오늘 숫자는 5분, 무거운 합계(어제·이번 주·전체·누적 시간·이름 목록)는 15분 보관
     const key = url.searchParams.get('key') || '';
     // 보기 전용 키(READ_KEY): 웹 화면만 열림. 차단·삭제·합치기(/block /delname /delpc /mine)와 /json 은 안 됨 -> 다른 사람에게 줘도 보기만 가능. readOnlyKey
     const readOnly = !!(env.READ_KEY && env.READ_KEY.length >= 8 && key === env.READ_KEY && env.READ_KEY !== env.VIEW_KEY && url.pathname !== '/json');
     const fullKey = !!(env.VIEW_KEY && key === env.VIEW_KEY);
     const slow = (k, fn) => memo(env.DB, 'slow:' + k, 900, now, fn);
-    const pack = await memo(env.DB, 'data:' + (fullKey ? 'full' : readOnly ? 'ro' : 'pub'), 120, now, async () => {
+    const pack = await memo(env.DB, 'data:' + (fullKey ? 'full' : readOnly ? 'ro' : 'pub'), 20, now, async () => {
     const dToday = Math.floor((now + KST) / 86400);
     const dWeek = dToday - ((dToday + 3) % 7);   // 이번 주 월요일(한국 시간)
     const q = async (sql, ...a) => (await env.DB.prepare(sql).bind(...a).all()).results;
-    const live = await q('SELECT app, COUNT(*) n FROM pings WHERE last >= ?1 GROUP BY app', now - LIVE_SEC);
-    const today = await q('SELECT app, COUNT(*) n FROM days WHERE d = ?1 GROUP BY app', dToday);
-    const yday = await q('SELECT app, COUNT(*) n FROM days WHERE d = ?1 GROUP BY app', dToday - 1);
-    const week = await slow('week', () => q('SELECT app, COUNT(DISTINCT id) n FROM days WHERE d >= ?1 GROUP BY app', dWeek));
+    // 지금 켜져 있는 것(최근 10분 신호)은 한 번만 읽어서 여러 숫자를 여기서 셈(liveOnce)
+    const lv = await q("SELECT id, app, ver, pd, COALESCE(name, '') name, COALESCE(home, '') home, last FROM pings WHERE last >= ?1 ORDER BY id, app", now - LIVE_SEC);
+    const cnt = (rows, keyOf, mk) => { const m = new Map(); for (const r of rows) { const k = keyOf(r); if (!m.has(k)) m.set(k, mk(r)); m.get(k).n++; } return [...m.values()]; };
+    const live = cnt(lv, r => r.app, r => ({ app: r.app, n: 0 }));
+    const mid = (k, fn) => memo(env.DB, 'mid:' + k, 300, now, fn);   // 오늘·어제 숫자는 5분 보관
+    const today = await mid('today' + dToday, () => q('SELECT app, COUNT(*) n FROM days WHERE d = ?1 GROUP BY app', dToday));
+    const yday = await slow('yday' + dToday, () => q('SELECT app, COUNT(*) n FROM days WHERE d = ?1 GROUP BY app', dToday - 1));
+    const week = await slow('week' + dWeek, () => q('SELECT app, COUNT(DISTINCT id) n FROM days WHERE d >= ?1 GROUP BY app', dWeek));
     const total = await slow('total', () => q('SELECT app, COUNT(*) n FROM pings GROUP BY app'));
-    const people = await q('SELECT COUNT(DISTINCT id) n FROM pings WHERE last >= ?1', now - LIVE_SEC);
-    const vers = await q('SELECT app, ver, COUNT(*) n FROM pings WHERE last >= ?1 GROUP BY app, ver ORDER BY ver DESC', now - LIVE_SEC);
+    const people = [{ n: new Set(lv.map(r => r.id)).size }];
+    const vers = cnt(lv, r => r.app + '|' + (r.ver || ''), r => ({ app: r.app, ver: r.ver, n: 0 })).sort((x, y) => (String(y.ver || '') < String(x.ver || '') ? -1 : String(y.ver || '') > String(x.ver || '') ? 1 : 0) || (x.app < y.app ? -1 : x.app > y.app ? 1 : 0));
     // 최근 3일 안에 켠 PC 전체의 '마지막으로 켰을 때' 버전(꺼져 있는 PC 포함). versRecent
     const versRecent = await slow('versRecent', () => q('SELECT app, ver, COUNT(*) n, MAX(last) last FROM pings WHERE last >= ?1 GROUP BY app, ver ORDER BY app DESC, ver DESC', now - 3 * 86400));
     const pick = (rows, app) => (rows.find(r => r.app === app) || { n: 0 }).n;
@@ -561,7 +565,9 @@ export default {
       // 같은 집: 직접 묶은 것(house 표)이 있으면 그것, 없으면 공유기 값. nh = 공유기 값이 없음(자동으로는 못 묶음), hm = 직접 묶음
       const man = {}; for (const r of await q('SELECT id, g FROM house')) man[r.id] = r.g;
       const dn = {}; for (const r of await q('SELECT id, d FROM dname')) dn[r.id] = r.d;
-      const us = (await q("SELECT id, GROUP_CONCAT(COALESCE(name, ''), '|') names, GROUP_CONCAT(app) apps, MAX(last) last, MAX(COALESCE(home, '')) net FROM pings WHERE last >= ?1 GROUP BY id", now - LIVE_SEC))
+      const byId = new Map();
+      for (const r of lv) { let u = byId.get(r.id); if (!u) { u = { id: r.id, nm: [], ap: [], last: 0, net: '' }; byId.set(r.id, u); } u.nm.push(r.name); u.ap.push(r.app); if (r.last > u.last) u.last = r.last; if (r.home > u.net) u.net = r.home; }
+      const us = [...byId.values()].map(u => ({ id: u.id, names: u.nm.join('|'), apps: u.ap.join(','), last: u.last, net: u.net }))
         .map(u => ({ ...u, nh: u.net ? 0 : 1, hm: man[u.id] ? 1 : 0, net: man[u.id] || u.net || '', name: String(u.names || '').split('|').sort((x, y) => y.length - x.length)[0] || '' }))
         .sort((x, y) => x.name.localeCompare(y.name));
       const bl = await q("SELECT b.id id, COALESCE((SELECT MAX(COALESCE(p.name, '')) FROM pings p WHERE p.id = b.id), '') name FROM blocks b ORDER BY b.t");
@@ -573,8 +579,10 @@ export default {
       const chars = {};   // PC별 캐릭터 목록 [{ n: 이름, s: 쓴 시간(초) }], 시간 많은 순 -> 첫 번째가 대표 이름
       for (const h of hs) { if (NOT_NAME.test(h.name)) continue; (hist[h.id] = hist[h.id] || []).push(h.name); (chars[h.id] = chars[h.id] || []).push({ n: h.name, s: h.sec }); }
       // 접속 시간 통계
-      const seenRows = await q('SELECT id, last, since FROM seen');
+      // 접속 기록: 전체는 15분 보관, 지금 켜져 있는 PC 것만 새로 읽어 덮어씀
+      const seenRows = await slow('seen', () => q('SELECT id, last, since FROM seen'));
       const seen = {}; for (const r of seenRows) seen[r.id] = r;
+      for (const r of await q('SELECT id, last, since FROM seen WHERE last >= ?1', now - LIVE_SEC - 300)) seen[r.id] = r;
       const useTot = await slow('useTot', () => q('SELECT id, SUM(sec) t, COUNT(*) dn, MIN(d) d0 FROM use GROUP BY id'));
       const tot = {}; for (const r of useTot) tot[r.id] = r;
       const useDay = await q('SELECT id, sec FROM use WHERE d = ?1', dToday);
@@ -589,7 +597,7 @@ export default {
           chars: (chars[r.id] || []).slice(0, 9), total: r.t, today: day[r.id] || 0, days: r.dn, last: (seen[r.id] || {}).last || 0, live: liveSet.has(r.id) })).sort((x, y) => y.total - x.total).slice(0, 300)
       };
       // PC별 프로그램 버전(앱마다)과 패치 내용 버전
-      const vrs = await q('SELECT id, app, ver, pd FROM pings WHERE last >= ?1', now - LIVE_SEC);
+      const vrs = lv;
       const verOf = {}, pdOf = {}; for (const r of vrs) { (verOf[r.id] = verOf[r.id] || {})[r.app] = r.ver || ''; if (r.app === 'patch' && r.pd) pdOf[r.id] = r.pd; }
       data.users = us.map(u => {
         const cur = String(u.name || '').split(', ').filter(x => x && !NOT_NAME.test(x));
