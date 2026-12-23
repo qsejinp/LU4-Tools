@@ -4,7 +4,7 @@
 #  -Run    : 그 아이콘을 눌렀을 때. 런처가 지웠거나 새 판이 올라왔으면 다시 넣은 뒤 런처를 켬 (한글패치는 건드리지 않음)
 #  -Remove : 제거. 넣은 파일 3개와 아이콘을 지움. 게임 원본 파일은 바꾸지 않음
 param([switch]$Remove, [switch]$Run)
-$Ver = '20261214.1930'
+$Ver = '20261224.0025'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
@@ -26,6 +26,7 @@ function Get-Text($url) { $wc = New-Object System.Net.WebClient; $wc.Encoding = 
 function Sha256($path) { $s = [System.IO.File]::OpenRead($path); try { $h = [System.Security.Cryptography.SHA256]::Create(); return ([BitConverter]::ToString($h.ComputeHash($s)) -replace '-', '') } finally { $s.Dispose() } }
 function Game-Running { return [bool]@(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match '^(?i)lu4[\w.\-]*$' }).Count }
 function Paks-Of($root) { return (Join-Path $root 'lu4\content\paks') }
+function Game-Ver($root) { try { $j = Get-Content (Join-Path $root 'UpdateVersion.json') -Raw -Encoding UTF8 | ConvertFrom-Json; return [int]$j.version } catch { return 0 } }   # 런처가 적어 두는 게임 판
 function Valid-Root($root) { return ($root -and (Test-Path (Paks-Of $root))) }
 function Root-From($p) {
   if (-not $p) { return $null }
@@ -74,10 +75,12 @@ function Find-Game {
 }
 # 파일 3개를 게임 폴더에 맞춰 넣음: 인터넷의 목록(addon/manifest.txt)과 다르면 받아서 바꿈. 인터넷이 안 되면 이 폴더에 든 파일로. 돌려주는 값: 넣은 파일 수
 function Sync-Files($root) {
-  $pk = Paks-Of $root; $want = @()
+  $pk = Paks-Of $root; $want = @(); $gv = Game-Ver $root
   try {
     foreach ($ln in ((Get-Text ($Raw + 'addon/manifest.txt')) -split "`n")) {
       if ($ln.Trim() -match '^file=hidepet\|(LU4-HidePartyPet[A-Za-z0-9_\-]*\.(?:pak|ucas|utoc))\|(\d+)\|([0-9A-Fa-f]{64})$') { $want += @{ name = $Matches[1]; size = [int64]$Matches[2]; sha = $Matches[3].ToUpper() } }
+      # gfile 줄(gameGuard): 게임 판이 같을 때만 넣음. 다르면 목록에서 빠져서 아래 정리에서 지워짐 (게임 공통 설계도를 덮는 파일이라 판이 바뀌면 위험)
+      elseif ($ln.Trim() -match '^gfile=hidepet\|(\d+)\|(LU4-HidePartyPet[A-Za-z0-9_\-]*\.(?:pak|ucas|utoc))\|(\d+)\|([0-9A-Fa-f]{64})$') { if ($gv -gt 0 -and $gv -eq [int]$Matches[1]) { $want += @{ name = $Matches[2]; size = [int64]$Matches[3]; sha = $Matches[4].ToUpper() } } }
     }
   } catch {}
   $put = 0

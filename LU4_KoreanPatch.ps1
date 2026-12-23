@@ -3,7 +3,7 @@
 #  -Bc    : 방송용 아이콘으로 켠 경우. 대미지 표시·지도·피로시스템 변경을 뺀 패치를 넣음
 #  -Watch : 윈도우 시작 때 뒤에서 켜 두는 모드. LU4 게임이 실행 중일 때만 사용 현황 신호를 보내고, 패치가 지워졌으면 알려 줌
 param([switch]$Watch, [switch]$Bc)
-$Ver = '20261214.2210'
+$Ver = '20261224.0025'
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -225,13 +225,20 @@ function Sync-Addons($root) {
   $pk = Paks-Of $root; $ac = Join-Path $Cache 'addon'
   if (-not (Test-Path $ac)) { New-Item -ItemType Directory -Path $ac -Force | Out-Null }
   $t = Get-Text ($Raw + 'addon/manifest.txt')
-  $put = 0; $busy = $false
+  $put = 0; $busy = $false; $gv = Game-Ver $root
   foreach ($ln in ($t -split "`n")) {
     $ln = $ln.Trim()
-    if ($ln -notmatch '^file=([a-z0-9]{2,20})\|(LU4-[A-Za-z0-9_\-]+\.(?:pak|ucas|utoc))\|(\d+)\|([0-9A-Fa-f]{64})$') { continue }
-    $id = $Matches[1]; $name = $Matches[2]; $size = [int64]$Matches[3]; $sha = $Matches[4].ToUpper()
+    $need = -1
+    if ($ln -match '^file=([a-z0-9]{2,20})\|(LU4-[A-Za-z0-9_\-]+\.(?:pak|ucas|utoc))\|(\d+)\|([0-9A-Fa-f]{64})$') { $id = $Matches[1]; $name = $Matches[2]; $size = [int64]$Matches[3]; $sha = $Matches[4].ToUpper() }
+    elseif ($ln -match '^gfile=([a-z0-9]{2,20})\|(\d+)\|(LU4-[A-Za-z0-9_\-]+\.(?:pak|ucas|utoc))\|(\d+)\|([0-9A-Fa-f]{64})$') { $id = $Matches[1]; $need = [int]$Matches[2]; $name = $Matches[3]; $size = [int64]$Matches[4]; $sha = $Matches[5].ToUpper() }
+    else { continue }
     if ($on -notcontains $id -or $name -match '^LU4-Korean') { continue }
     $to = Join-Path $pk $name
+    # gfile 줄(gameGuard): 게임 판이 같을 때만 넣고, 다르면 뺌 (게임 공통 설계도를 덮는 파일이라 판이 바뀌면 위험)
+    if ($need -ge 0 -and ($gv -le 0 -or $gv -ne $need)) {
+      if (Test-Path $to) { if (Game-Running) { $busy = $true } else { Remove-Item $to -Force; Log ('덧붙임 패치 뺌(게임 판 다름 ' + $gv + '/' + $need + '): ' + $name) } }
+      continue
+    }
     if ((Test-Path $to) -and (Get-Item $to).Length -eq $size) { $h = ''; try { $h = Sha256 $to } catch {}; if (-not $h -or $h -eq $sha) { continue } }
     if (Game-Running) { $busy = $true; continue }
     $cf = Join-Path $ac $name
